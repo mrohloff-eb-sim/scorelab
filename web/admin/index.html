@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5f0">
+  <title>Scanner training · ScoreLab</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+  <!-- The score editor and this settings page share the same local workspace. -->
+  <header class="masthead">
+    <a class="brand" href="/"><img src="/mark.svg" width="31" height="31" alt=""><span>ScoreLab</span></a>
+    <span class="division"></span><span class="studio">Admin settings</span>
+    <a class="return-link" href="/">Back to score editor <span aria-hidden="true">↗</span></a>
+  </header>
+  <main class="training">
+    <h1>Scanner training</h1>
+    <div id="request-error" class="message error" role="alert" hidden></div>
+
+    <div class="settings-grid">
+      <section class="card training-form" aria-labelledby="run-title">
+        <h2 id="run-title">Train the scanner</h2>
+        <p id="run-description">Loading training settings…</p>
+        <form id="start-form">
+          <label for="epochs">Training epochs</label>
+          <div class="run-controls">
+            <input id="epochs" name="epochs" type="number" value="3" min="1" max="100" step="1" required disabled>
+            <button type="submit" class="btn primary" id="start" disabled>Loading…</button>
+          </div>
+        </form>
+        <p class="dependency" id="dependencies" hidden>Install the training dependencies in the server’s Python environment and restart ScoreLab.<br><code>python -m pip install -r requirements-ml.txt</code></p>
+      </section>
+      <section class="card workspace" aria-labelledby="model-title">
+        <h2 id="model-title">Workspace</h2>
+        <dl class="facts">
+          <div><dt>Scanner in use</dt><dd id="model-name">Loading…</dd></div>
+          <div id="model-version-row" hidden><dt>Version</dt><dd><code id="model-version"></code></dd></div>
+          <div><dt>Eligible reviewed regions</dt><dd id="review-count">—</dd></div>
+        </dl>
+        <p id="model-pin" hidden><code>SCORELAB_MODEL</code> controls the scanner path. Clear it and restart ScoreLab to activate a local candidate.</p>
+      </section>
+    </div>
+
+    <section class="card run-card" id="job" aria-labelledby="job-title" hidden>
+      <div class="section-head"><h2 id="job-title">Latest training run</h2><span class="state" id="job-status" role="status"></span></div>
+      <div id="job-stage"></div>
+      <div class="progress-label" id="epoch-label"></div>
+      <progress id="epoch-progress" aria-labelledby="epoch-label"></progress>
+      <p class="message error" id="job-error" hidden></p>
+      <p class="run-summary" id="job-counts" hidden></p>
+    </section>
+
+    <section class="card candidates" aria-labelledby="candidates-title">
+      <div class="section-head"><h2 id="candidates-title">Candidate models</h2></div>
+      <p id="candidate-intro">Loading candidates…</p>
+      <div id="candidates"></div>
+    </section>
+    <p class="sr" id="action-result" role="status"></p>
+  </main>
+</body>
+</html>

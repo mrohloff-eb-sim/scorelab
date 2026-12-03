@@ -7,6 +7,7 @@
   <title>ScoreLab · Score studio</title>
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./regions.css">
   <script type="module" src="./editor.js"></script>
 </head>
 <body>
@@ -15,7 +16,7 @@
     <header class="masthead">
       <div class="brand"><img src="./mark.svg" width="31" height="31" alt=""><span>ScoreLab</span></div>
       <span class="division"></span><span class="studio">Score studio</span>
-      <div class="mast-right"><span class="statusdot"></span> Local workspace</div>
+      <div class="mast-right"><span class="statusdot"></span><span class="workspace-label">Local workspace</span><a class="admin-link" href="/admin/">Admin settings</a></div>
     </header>
     <div class="layout">
       <aside class="library">
@@ -23,7 +24,11 @@
         <div id="score-list" aria-label="Scores"></div>
         <div class="library-foot"><span class="mono">SCORELAB</span><span>Music workspace</span></div>
       </aside>
-      <main>
+      <main id="empty-library" hidden>
+        <h1 id="empty-heading">Your library is empty</h1>
+        <button class="btn primary" id="empty-create">Create a score</button>
+      </main>
+      <main id="score-editor">
         <div class="score-head">
           <div class="heading-copy"><div class="eyebrow"><span class="line"></span>Score editor</div>
           <input id="score-title" value="Opening score…" aria-label="Score title" maxlength="160" spellcheck="false"></div>

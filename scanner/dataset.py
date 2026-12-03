@@ -9,6 +9,10 @@ from PIL import Image, ImageOps
 
 
 HEIGHT = 64
+MIN_STAFF_HEIGHT = 4
+MAX_STAFF_WIDTH = 4096
+# Two horizontal pooling stages each halve the number of CTC time steps.
+HORIZONTAL_STRIDE = 4
 # Spelling matters for score editing. The vocabulary distinguishes F# from Gb.
 PITCHES = [
     f"{pitch}{octave}"
@@ -30,6 +34,7 @@ class StaffExample:
     group: str
     split: str
     source: str
+    crop_origin: dict | None = None
 
 
 def read_manifest(path: Path) -> list[StaffExample]:
@@ -62,7 +67,13 @@ def read_manifest(path: Path) -> list[StaffExample]:
             source = row.get("source", "")
             if not isinstance(source, str):
                 raise ValueError("source must be a capture or dataset name")
-            examples.append(StaffExample(image, tuple(tokens), group, split, source))
+            crop_origin = None
+            if isinstance(row.get("parent_image"), str) and "box" in row and "ranges" in row:
+                # The generator records exact geometry. Resolve the parent like the image
+                # so its provenance survives writing a new manifest elsewhere.
+                crop_origin = {"parent_image": str((path.parent / row["parent_image"]).resolve()),
+                               "box": row["box"], "ranges": row["ranges"], "range_unit": "sixteenth"}
+            examples.append(StaffExample(image, tuple(tokens), group, split, source, crop_origin))
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"{path}:{line_number}: {exc}") from exc
     return examples
@@ -71,11 +82,11 @@ def read_manifest(path: Path) -> list[StaffExample]:
 def normalize_staff(image: Image.Image) -> np.ndarray:
     """Resize one horizontal staff at fixed height. Ink is 1 and paper/padding is 0."""
     image = ImageOps.exif_transpose(image)
-    if image.height < 4:
+    if image.height < MIN_STAFF_HEIGHT:
         raise ValueError("Select the full height of a five-line staff")
     width = max(4, round(image.width * HEIGHT / image.height))
     # A thin accidental crop can expand to millions of columns at fixed height.
-    if width > 4096:
+    if width > MAX_STAFF_WIDTH:
         raise ValueError("Select the full staff height or divide the passage at a barline")
     image = image.convert("RGBA")
     white = Image.new("RGBA", image.size, "white")

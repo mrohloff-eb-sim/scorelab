@@ -1,0 +1,19 @@
+/* Crops can overlap on paper; the picker exposes every saved rectangle independently. */
+.mapping-picker { display:block; margin:9px 0; }
+.mapping-picker select { width:100%; min-width:0; }
+.mapping-links { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:8px 0; font-size:11px; }
+.mapping-links span { width:100%; color:var(--muted); }
+.mapping-links button[aria-pressed=true] { border-color:var(--blue); }
+.mapping-ranges { margin:13px 0; border-top:1px solid var(--line); padding-top:11px; }
+.mapping-ranges h3 { font-size:15px; margin:0 0 5px; }
+.mapping-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px 8px; min-width:0; margin:6px 0; padding:7px; border:1px solid var(--line); border-radius:5px; }
+.mapping-range legend { font-size:11px; color:var(--muted); padding:0 4px; }
+.mapping-range label { min-width:0; display:grid; gap:3px; font-size:11px; }
+.mapping-range label:first-of-type, .mapping-range .barline-control, .mapping-range .hint { grid-column:1/-1; }
+.mapping-range select { min-width:0; width:100%; }
+.mapping-range .barline-control { display:flex; align-items:center; gap:4px; }
+.mapping-range .tiny { width:fit-content; }
+/* Tint the existing note hit area, leaving glyphs readable and pointer targets intact. */
+#staff g[data-source-covered] > rect:last-child { fill:#758d66; fill-opacity:.16; }
+.match-choice { display:grid; gap:4px; margin:7px 0; }
+.match-choice select { width:100%; min-width:0; }

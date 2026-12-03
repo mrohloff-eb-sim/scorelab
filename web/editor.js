@@ -1,5 +1,6 @@
 import { StaffEditor } from './notation.js';
 import { SourcePanel } from './sources.js';
+import { applySnippet, boundaries } from './region-ranges.js';
 import { dropSpansForMeasures, moveToken, playbackEvents, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
@@ -101,7 +102,14 @@ function drawLibrary() {
     const glyph=document.createElement('span');glyph.className='score-glyph';glyph.textContent='♪';glyph.setAttribute('aria-hidden','true');
     const title=document.createElement('span');title.textContent=entry.title;
     button.title=entry.title;button.append(glyph,title);
-    button.onclick=()=>guard(()=>openScore(entry.id));list.append(button);
+    button.onclick=()=>guard(()=>openScore(entry.id));
+    // Keep deletion a separate focusable action so opening a score is always safe.
+    const remove=document.createElement('button');
+    remove.type='button';remove.className='score-delete';remove.textContent='Delete';
+    remove.setAttribute('aria-label','Delete '+entry.title);
+    remove.onclick=()=>guard(()=>deleteScore(entry.id));
+    const row=document.createElement('div');row.className='score-row';
+    row.append(button,remove);list.append(row);
   }
 }
 
@@ -145,6 +153,7 @@ function onStaffSelect(measureId,index) {
 
 function applyDetail(next,{newSession=false}={}) {
   const switchScore=detail?.id!==next.id;
+  $('empty-library').hidden=true;$('score-editor').hidden=false;$('source-panel').hidden=false;
   detail=next;
   if(newSession||switchScore) {
     stopPlayback();undoStack=[];redoStack=[];dirty=false;conflicted=false;
@@ -214,13 +223,19 @@ async function flush() {
         detail.revision=saved.revision;
         if(version===changeId) {
           dirty=false;detail.title=saved.title;
+          // A note edit can invalidate previously verified mappings without changing their rectangles.
+          detail.mappings=saved.mappings || [];detail.anchors=saved.anchors;
+          inspector.update(detail);
           const item=library.find(s=>s.id===detail.id);
           if(item)item.title=detail.score.title;
           drawLibrary();setStatus('Saved · r'+detail.revision);
         }
       } catch(err) {
-        setStatus(err.status===409?'Revision conflict':'Save failed · edit or retry');
-        if(err.status===409) {conflicted=true;setTimeout(resolveConflict,0);}
+        if(err.status===409 || err.status===404) {
+          // Another tab may save or delete the score while this tab has local edits.
+          conflicted=true;setStatus(err.status===404?'Score removed from library':'Revision conflict');
+          setTimeout(()=>resolveConflict(err.status===404),0);
+        } else setStatus('Save failed · edit or retry');
         throw err;
       }
     }
@@ -242,10 +257,53 @@ async function openScore(id) {
   await locked(async()=>applyDetail(await request('/api/scores/'+id),{newSession:true}));
 }
 
-function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate}={}) {
+function clearSelection() {
+  // Remove the deleted score from the paper, source panel and editing history.
+  stopPlayback();clearTimeout(timer);dirty=false;conflicted=false;
+  detail=null;undoStack=[];redoStack=[];spanStart=null;selected={measureId:null,index:-1};
+  localStorage.removeItem('scorelab.selected');
+  $('staff').replaceChildren();$('score-title').value='';$('paper-title').textContent='';
+  $('source-panel').replaceChildren();$('source-panel').hidden=true;$('score-editor').hidden=true;
+  $('empty-heading').textContent=library.length?'Choose a score from the library':'Your library is empty';
+  $('empty-library').hidden=false;drawLibrary();
+}
+
+async function deleteScore(id) {
+  await locked(async()=>{
+    const path='/api/scores/'+id;
+    try {
+      // Capture the exact revision the user confirms, including any pending local edit.
+      const target=detail?.id===id?detail:await request(path);
+      const confirmed=await modal('Delete “'+target.title+'”?',
+        '<p>This permanently removes the score, its revisions and its scanned pages. Its reviewed examples are withdrawn from future training datasets. Other editions stay in your library.</p>',
+        'Delete score','Cancel');
+      if(!confirmed)return;
+      await request(path+'?revision='+target.revision,'DELETE');
+    } catch(err) {
+      // Reconcile another tab's deletion like a successful removal from this library.
+      if(err.status!==404)throw err;
+    }
+    await leaveDeletedScore(id);
+    notice('Score deleted.');
+  });
+  if(!detail)$('empty-create').focus();
+}
+
+async function leaveDeletedScore(id) {
+  library=library.filter(entry=>entry.id!==id);
+  if(detail?.id!==id){drawLibrary();return;}
+  clearSelection();
+  library=await request('/api/scores');drawLibrary();
+  // The server selects a surviving score atomically even if a second tab deleted another.
+  const next=await request('/api/library/starter','POST');
+  if(next)applyDetail(next,{newSession:true});
+}
+
+function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate,requireChoice=false}={}) {
   // Markup here is fixed by the app. User-generated titles are assigned via input.value.
   const d=$('dialog'),content=$('dialog-content'),actions=$('dialog-actions');
   const generation=++modalGeneration;
+  d.oncancel=event=>{if(requireChoice)event.preventDefault();};
   if(d.open)d.close();
   content.innerHTML='<h2></h2>'+body;content.firstChild.textContent=title;
   actions.replaceChildren();
@@ -314,16 +372,23 @@ async function editChord(measureId,at) {
     if(chords.length)bar.chords=chords.sort((a,b)=>a.at-b.at);else delete bar.chords;
   });
 }
-async function resolveConflict() {
+async function resolveConflict(deleted=false) {
   if(!conflicted)return;
-  const choice=await modal('Another tab saved this score','<p>Keep this tab’s notation as a new score, or reload the latest version from the workspace.</p>','Save a copy','Reload latest');
-  await guard(async()=>{
+  const choice=deleted
+    ? await modal('This score was deleted','<p>This tab has unsaved notation. Save it as a new score or discard these edits.</p>','Save a copy','Discard edits',{requireChoice:true})
+    : await modal('Another tab saved this score','<p>Keep this tab’s notation as a new score, or reload the latest version from the workspace.</p>','Save a copy','Reload latest');
+  try {
     if(choice) {
-      const copy=clone(detail.score);copy.title=copy.title+' (local copy)';
+      const copy=clone(detail.score);copy.title=copy.title.slice(0,187)+' (local copy)';
       const created=await request('/api/scores','POST',{title:copy.title});
+      if(deleted)library=library.filter(entry=>entry.id!==detail.id);
       applyDetail(await request('/api/scores/'+created.id,'PUT',{revision:created.revision,score:copy}),{newSession:true});
-    } else applyDetail(await request(scorePath()),{newSession:true});
-  });
+    } else if(deleted)await leaveDeletedScore(detail.id);
+    else applyDetail(await request(scorePath()),{newSession:true});
+  } catch(err) {
+    // Let the next save retry after an interrupted recovery request.
+    conflicted=false;notice(err.message);
+  }
 }
 function replacePitch(pitch) {
   if(selected.index<0){insertToken(pitch);return;}
@@ -461,7 +526,15 @@ function inKey(letter,octave) {
 }
 
 const inspector=new SourcePanel($('source-panel'), {
-  ready:()=>modelReady,notice,measureId:()=>selected.measureId,barNumber:()=>barIndex()+1,availableBars:()=>detail.score.measures.length-barIndex(),
+  ready:()=>modelReady,notice,measureId:()=>selected.measureId,noteIndex:()=>selected.index,
+  highlight:ranges=>staff.markSourceRanges(ranges),
+  focusRange:range=>{
+    const bar=detail.score.measures.find(bar=>bar.id===range.measure_id);
+    if(!bar)return;
+    // Focusing from the source inspector keeps this particular crop selected, even if others overlap.
+    const i=boundaries(bar).indexOf(range.start);
+    selected={measureId:bar.id,index:bar.tokens[i] ? i : -1};paint();revealSelectedMeasure();
+  },
   upload:files=>locked(async()=>{
     const form=new FormData();for(const f of files)form.append('files',f);
     applyDetail(await request(scorePath('/pages'),'POST',form));notice('Source pages added.');
@@ -488,37 +561,56 @@ const inspector=new SourcePanel($('source-panel'), {
   },
   loadXML:async()=>{await flush();return request(scorePath('/xml'));},
   recognize:(pageId,box)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box})),
-  verify:(pageId,box,count,consent)=>locked(async()=>{
-    const ids=detail.score.measures.slice(barIndex(),barIndex()+count).map(bar=>bar.id);
-    const result=await request(scorePath('/verify'),'POST',{page_id:pageId,box,revision:detail.revision,measure_ids:ids,consent});
-    if(result.anchors){detail.anchors=result.anchors;inspector.refreshSelection(true);}
-    return result;
-  }),
-  apply:(tokens,count)=>edit(score=>{
-    const pieces=[[]];
-    for(const token of tokens) {
-      if(token==='|'){if(pieces.at(-1).length)pieces.push([]);}
-      else {
-        if(!/^(?:[A-G](?:##|bb|#|b)?[0-9]|R):[whqes]$/.test(token))throw Error('This result contains unsupported notation.');
-        pieces.at(-1).push(token);
-      }
-    }
-    if(!pieces.at(-1).length)pieces.pop();
-    if(!pieces.length)throw Error('The scanner returned no notes.');
-    const start=barIndex();
-    dropSpansForMeasures(score,score.measures.slice(start,start+count).map(bar=>bar.id));
-    const bars=pieces.map((values,i)=>{
-      const previous=i<count?score.measures[start+i]:null;
-      const bar={id:previous?.id||freshId(),tokens:values};
-      if(previous?.chords)bar.chords=previous.chords;
-      if(previous?.newSystem)bar.newSystem=true;
-      return bar;
+  saveMapping:(id,body)=>locked(async()=>{
+    const result=await request(scorePath('/mappings'+(id?'/'+encodeURIComponent(id):'')),id?'PUT':'POST',{
+      ...body,version:id ? inspector.mappingVersion : undefined,revision_id:detail.revision
     });
-    const following=score.measures[start+count];
-    const removed=score.measures.slice(start+bars.length,start+count);
-    if(following && removed.some(bar=>bar.newSystem))following.newSystem=true;
-    score.measures.splice(start,count,...bars);selected={measureId:bars[0].id,index:-1};
-  })
+    applyDetail(result.detail);return result.mapping;
+  }),
+  deleteMapping:async(id,version)=>{
+    const remove=await modal('Remove region mapping','<p>Remove this link to the score and withdraw the associated training example?</p>','Remove mapping');
+    if(!remove)return false;
+    return locked(async()=>{
+      const query=new URLSearchParams({revision_id:detail.revision});
+      if(version!=null)query.set('version',version);
+      const result=await request(scorePath('/mappings/'+encodeURIComponent(id)+'?'+query),'DELETE');
+      applyDetail(result.detail);return true;
+    });
+  },
+  applyRanges:(ranges,tokens)=>edit(score=>applySnippet(score,ranges,tokens)),
+  apply:(tokens,count,measureId)=>{
+    const before=changeId;
+    let nextRanges;
+    edit(score=>{
+      const pieces=[[]];
+      for(const token of tokens) {
+        if(token==='|'){if(pieces.at(-1).length)pieces.push([]);}
+        else {
+          if(!/^(?:[A-G](?:##|bb|#|b)?[0-9]|R):[whqes]$/.test(token))throw Error('This result contains unsupported notation.');
+          pieces.at(-1).push(token);
+        }
+      }
+      if(!pieces.at(-1).length)pieces.pop();
+      if(!pieces.length)throw Error('The scanner returned no notes.');
+      const start=score.measures.findIndex(bar=>bar.id===measureId);
+      if(start<0)throw Error('The target bar was removed. Select another bar.');
+      dropSpansForMeasures(score,score.measures.slice(start,start+count).map(bar=>bar.id));
+      const bars=pieces.map((values,i)=>{
+        const previous=i<count?score.measures[start+i]:null;
+        const bar={id:previous?.id||freshId(),tokens:values};
+        if(previous?.chords)bar.chords=previous.chords;
+        if(previous?.newSystem)bar.newSystem=true;
+        return bar;
+      });
+      const following=score.measures[start+count];
+      const removed=score.measures.slice(start+bars.length,start+count);
+      if(following && removed.some(bar=>bar.newSystem))following.newSystem=true;
+      score.measures.splice(start,count,...bars);selected={measureId:bars[0].id,index:-1};
+      // Keep all newly transcribed bars linked to the crop without inventing a final barline.
+      nextRanges=bars.map((bar,i)=>({measure_id:bar.id,start:0,end:boundaries(bar).at(-1),barline:i<bars.length-1 || tokens.at(-1)==='|'}));
+    });
+    return changeId===before ? null : nextRanges;
+  }
 });
 
 /* Web Audio previews the written pitches at a fixed practice tempo. */
@@ -596,6 +688,7 @@ async function download() {
 }
 
 $('new-score').onclick=()=>guard(createScore);
+$('empty-create').onclick=()=>guard(createScore);
 $('undo').onclick=()=>history(true);$('redo').onclick=()=>history(false);
 $('play').onclick=()=>guard(togglePlayback);$('transpose').onclick=()=>guard(transpose);
 $('score-settings').onclick=()=>guard(scoreSettings);$('download').onclick=()=>guard(download);
@@ -677,6 +770,7 @@ guard(async()=>{
   library=scores;modelReady=status.model_ready;
   const remembered=localStorage.getItem('scorelab.selected');
   const id=library.find(s=>s.id===remembered)?.id||library[0]?.id;
-  const first=id?await request('/api/scores/'+id):await request('/api/scores','POST',{title:'Morning study',example:true});
-  applyDetail(first,{newSession:true});
+  const first=id?await request('/api/scores/'+id):await request('/api/library/starter','POST');
+  if(first)applyDetail(first,{newSession:true});
+  else clearSelection();
 });

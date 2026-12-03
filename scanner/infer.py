@@ -1,6 +1,7 @@
 """Load a trained checkpoint and transcribe a single horizontal staff crop."""
 
 from pathlib import Path
+from typing import BinaryIO
 
 import torch
 from PIL import Image
@@ -9,7 +10,7 @@ from .dataset import HEIGHT, VOCAB, collapse_ctc, normalize_staff
 from .model import MODEL_FORMAT, StaffReader
 
 
-def load_model(checkpoint: Path, device="cpu") -> StaffReader:
+def load_model(checkpoint: Path | BinaryIO, device="cpu") -> StaffReader:
     # A model is valid only with the exact alphabet and normalization it was trained on.
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if (saved.get("format") != MODEL_FORMAT or saved.get("vocab") != VOCAB

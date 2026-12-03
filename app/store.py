@@ -38,6 +38,12 @@ def initialize(root: Path):
             PRIMARY KEY (score_id, measure_id));
         CREATE INDEX IF NOT EXISTS page_order ON pages(score_id, position);
         """)
+        # Upgrade existing whole-bar links once, before the first score is opened.
+        from .mappings import initialize_mappings
+        from .score_delete import initialize_deletion_schema
+        db.execute("BEGIN IMMEDIATE")
+        initialize_deletion_schema(db)
+        initialize_mappings(db)
 
 
 @contextmanager
@@ -60,7 +66,10 @@ def connect(root, write=False):
 
 def current(db, sid):
     row = db.execute(
-        """SELECT s.*, r.document FROM scores s JOIN revisions r
+        """SELECT s.id,s.title,s.revision,
+                  COALESCE(s.parent,e.parent_id) AS parent,
+                  COALESCE(s.parent_revision,e.parent_revision) AS parent_revision,r.document
+           FROM scores s LEFT JOIN detached_editions e ON e.score_id=s.id JOIN revisions r
            ON r.score_id=s.id AND r.rev=s.revision WHERE s.id=?""", (sid,)
     ).fetchone()
     if row is None:
@@ -80,10 +89,11 @@ def detail(db, sid):
             "url": f"/api/scores/{sid}/pages/{page['id']}/image",
         })
     document = json.loads(row["document"])
+    from .mappings import list_mappings
     anchors = active_anchors(db, sid, document)
     return {
         "id": sid, "title": row["title"], "revision": row["revision"],
-        "score": document, "pages": pages, "anchors": anchors,
+        "score": document, "pages": pages, "anchors": anchors, "mappings": list_mappings(db, sid),
         "parent_id": row["parent"], "parent_revision": row["parent_revision"],
     }
 
@@ -111,6 +121,9 @@ def save(db, sid, revision, document):
         if changed:
             # One multi-bar crop may become stale when only one of its measures changes.
             withdraw_contributions(db, sid, changed)
+        # Check each crop against the edited excerpt, including arcs that pass over it.
+        from .mappings import invalidate_changed
+        invalidate_changed(db, sid, document)
         # Keep the exact original for imports, autosaves, scientific review, and editions.
         next_rev = revision + 1
         db.execute("INSERT INTO revisions VALUES (?,?,?)", (sid, next_rev, json.dumps(document)))
@@ -159,11 +172,11 @@ def active_anchors(db, sid, document):
 
 def withdraw_contributions(db, sid, measure_ids=(), *, page_id=None, keep=None):
     """Drop affected training labels; source verification is managed separately."""
-    from research.feedback import attach_store
-    if not attach_store(db):
-        return
+    from research.feedback import attach_store, purge_page
     if page_id is not None:
-        db.execute("DELETE FROM feedback.examples WHERE score_id=? AND page_id=?", (sid, page_id))
+        purge_page(db, sid, page_id)
+        return
+    if not attach_store(db):
         return
     affected = set(measure_ids)
     rows = db.execute("SELECT page_id, measures FROM feedback.examples WHERE score_id=?", (sid,))

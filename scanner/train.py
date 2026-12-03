@@ -75,7 +75,7 @@ def evaluate(model, loader, device):
     return {**summarize(overall), "by_source": {key: summarize(v) for key, v in counts.items()}}
 
 
-def save_checkpoint(path, model, args, epoch, data_hash):
+def save_checkpoint(path, model, args, epoch, data_hash, parent_hash=None):
     # Publish a complete checkpoint in one rename so readers never see half a model.
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
@@ -84,7 +84,8 @@ def save_checkpoint(path, model, args, epoch, data_hash):
         torch.save({
             "format": MODEL_FORMAT, "image_height": HEIGHT, "vocab": VOCAB,
             "weights": model.state_dict(), "epoch": epoch, "seed": args.seed,
-            "manifest_sha256": data_hash, "torch_version": str(torch.__version__),
+            "manifest_sha256": data_hash, "parent_sha256": parent_hash,
+            "torch_version": str(torch.__version__),
             "training": {"batch_size": args.batch_size, "learning_rate": args.lr,
                          "device": args.device, "threads": args.threads},
         }, part)
@@ -93,10 +94,11 @@ def save_checkpoint(path, model, args, epoch, data_hash):
         part.unlink(missing_ok=True)
 
 
-def main(argv=None):
+def main(argv=None, on_epoch=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="checkpoint to write or evaluate")
+    parser.add_argument("--init-checkpoint", type=Path, help="fine-tune validated weights from this checkpoint")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--seed", type=int, default=17)
@@ -109,6 +111,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if min(args.epochs, args.batch_size, args.threads) < 1 or args.lr <= 0:
         parser.error("epochs, batch size, threads, and learning rate must be positive")
+    if args.init_checkpoint and (args.evaluate_only or args.init_checkpoint.resolve() == args.output.resolve()):
+        parser.error("--init-checkpoint requires training to a separate output checkpoint")
 
     # Keep initialization and ordering reproducible on the same runtime and device.
     random.seed(args.seed)
@@ -132,7 +136,13 @@ def main(argv=None):
     train_loader = loader("train", shuffle=True)
     validation_loader = loader("val") if any(row.split == "val" for row in rows) else None
     data_hash = hashlib.sha256(args.manifest.read_bytes()).hexdigest()
-    model = StaffReader().to(args.device)
+    # Fine-tuning reuses the weights with a fresh optimizer. Record the exact parent for comparisons.
+    parent_hash = None
+    if args.init_checkpoint:
+        parent_hash = hashlib.sha256(args.init_checkpoint.read_bytes()).hexdigest()
+        model = load_model(args.init_checkpoint, args.device)
+    else:
+        model = StaffReader().to(args.device)
     loss_fn = torch.nn.CTCLoss(blank=0)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     best = None
@@ -155,10 +165,13 @@ def main(argv=None):
         score = (metrics["symbol_error_rate"], average) if metrics else (average,)
         improved = best is None or score < best
         if improved:
-            save_checkpoint(args.output, model, args, epoch, data_hash)
+            save_checkpoint(args.output, model, args, epoch, data_hash, parent_hash)
             best = score
-        print(json.dumps({"epoch": epoch, "train_loss": average, "validation": metrics,
-                          "saved_checkpoint": improved}), flush=True)
+        event = {"epoch": epoch, "train_loss": average, "validation": metrics,
+                 "saved_checkpoint": improved}
+        print(json.dumps(event), flush=True)
+        if on_epoch:
+            on_epoch(event)
 
 
 if __name__ == "__main__":

@@ -21,12 +21,29 @@ Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTor
 ## Try one staff
 
 1. Open a new score with the **+** in the library. Drop `examples/staff.png` into **Original scan**. The uploaded file and its normalized preview are stored locally.
-2. Select the outlined staff in the preview, or choose **Draw region** and drag around the staff with some white space above and below. Include the last barline. Click **Scan selected region**. The app shows the model's tokens before applying them.
+2. Select the outlined staff in the preview, or choose **Draw region** and drag around the staff with some white space above and below. For this whole-staff example, include the last barline. Click **Scan selected region** to see the suggested notes.
 3. Choose **Apply to selected bars**. Select a note on the paper and drag vertically to correct its pitch. The toolbar also supports rests, accidental changes, note durations, adding bars, and undo/redo. **?** lists keyboard shortcuts. **Play** previews the notation.
 4. The **Raw MusicXML** tab displays the current saved score. **Export MusicXML** downloads it. **Transpose** saves a separate edition with interval-aware pitch spelling and a new key signature.
-5. To confirm the source of a passage, select its first bar and set **Target measures** to match the crop. **Verify against original** links this region to the score. Checking the contribution box before verification also makes eligible labels available for research training. Use material you can contribute. A scan prediction by itself never becomes a training label.
+5. In **Original scan**, choose the bar and its first and last events. Use **Add bar range** if the crop continues into another bar. **Verify against original** confirms the link. To use it for training, check **Contribute this verified region to scanner training** before verifying.
 
 `examples/staff.musicxml` contains the reference for the sample. Drop it into a new score to compare the expected notation with your transcription.
+
+## Mapping a bar that continues on another line
+
+Keep the music in one editor bar. Draw a separate rectangle around each printed line. In a 4/4 bar with four quarter notes, the two halves could look like this:
+
+| Image region | Editor selection | Stored interval | Melody target |
+|---|---|---|---|
+| End of the upper staff | Bar 12, events 1–2 | Bar 12, ticks 0–8 | `C4:q D4:q` |
+| Beginning of the lower staff | Bar 12, events 3–4 | Bar 12, ticks 8–16 | `E4:q F4:q \|` if the closing barline is visible |
+
+Intervals include the start and exclude the end. One tick is a sixteenth note. If the second rectangle continues into bar 13, add bar 13 and select its last visible event. Clear **Closing barline visible** when a crop cuts off the final barline. The page rectangles can overlap to keep long slurs or stems in frame. If an extra notehead is clearly visible in both crops, include that note in both mappings so each crop has an accurate label.
+
+When you scan an unlinked region, ScoreLab compares the recognized melody and barlines with the written score. A unique exact match fills in the ranges for review. For a repeated passage, choose its occurrence under **Matching passages**. You can also set either endpoint by hand.
+
+Select a saved region to highlight its notes, or select a note to find its source regions. **Save as draft** keeps unfinished work. Editing the mapped notes or their intersecting markings flags the region for review and withdraws its contribution. You can redraw the box, change the ranges, or remove just that mapping. On upgrade, earlier whole-bar links are imported. When the old data has no explicit crop identity, consecutive bars with identical page coordinates are grouped.
+
+**Delete** beside a library entry asks you to confirm the score title. It removes the score, revisions and source pages, and withdraws the score’s examples from future dataset snapshots. Other editions keep their notation. Existing training snapshots, cached crop files and fitted models are retained.
 
 ## Entering and moving notation
 
@@ -47,15 +64,19 @@ Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTor
 | Scanner | Staff-level convolutional encoder, bidirectional LSTM, CTC decoding and rule-based page layout. The bundled weights learned natural pitches C4–A5, rests, eighth/quarter/half durations and barlines from generated examples. Sharps/flats exist in the training vocabulary for future labeled data. |
 | Research | Reproducible synthetic datasets, opt-in verified real crops, grouped splits, versioned candidate models and controlled comparisons. Real-photo and handwriting accuracy still needs measurement. |
 
-The bundled scanner reads a single melody. Chord symbols, ties and slurs are entered manually; verified passages containing those annotations are kept out of this model’s training data. Scan suggestions can be incomplete or contain a bar-length error. Use the original for reference and correct the notation. This release serves one local user. Configure authentication, per-user storage and a job queue before any shared deployment.
+The bundled scanner reads a single melody. Enter chord symbols, ties and slurs in the editor. Reviewed snippets retain those markings as structured annotations alongside the melody tokens. The current model predicts pitches, rests, durations and visible barlines. This release serves one local user.
 
 ## Train your own scanner
 
-The baseline is independent of Audiveris. The only scanner inputs are images, aligned labels and a chosen checkpoint. Default training starts with random weights.
+Open **Admin settings** in the editor or visit `/admin`. **Create model** starts from random weights when no checkpoint is available. The release includes a synthetic baseline, so a standard installation initially shows **Retrain model**. Retraining starts from the weights used by the scanner. Select the number of epochs and start the run. The job combines generated staves and excerpts with eligible, opted-in reviews, then reports its sample counts and validation results. **Activate** makes the candidate available for subsequent scans.
+
+Admin runs store `train-val.jsonl`, `held-out.jsonl`, `training.log` and the candidate checkpoint under `data/candidates/admin/<run>/`. The held-out manifest is reserved for a separate evaluation. When `SCORELAB_MODEL` pins an external checkpoint, clear the override and restart to activate a candidate in the workspace.
+
+The scanner is independent of Audiveris. For a reproducible experiment from the command line:
 
 ```bash
 # Generate a small example corpus with whole melodies assigned to one split each.
-python -m scanner.generate --out runs/synthetic --pieces 160 --variants 2 --seed 7
+python -m scanner.generate --out runs/synthetic --pieces 160 --variants 2 --seed 7 --snippets
 
 # Train a new recognizer. The checkpoint is selected by validation error.
 python -m scanner.train --manifest runs/synthetic/manifest.jsonl --output runs/mine.pt --epochs 35 --seed 17 --batch-size 12 --threads 2 --lr 0.002
@@ -75,13 +96,15 @@ python -m research.loop --data-dir data --synthetic runs/synthetic/manifest.json
 
 Here, 20 is a configurable count of new or revised eligible **training** crops. The worker snapshots reviewed data, fits a candidate, and stores its checkpoint, manifests and logs under `data/candidates/<run>/`. Fitting happens outside the web server. The held-out manifest is separate. You choose which checkpoint the editor uses.
 
-A JSONL row contains a crop path, ordered tokens, a work/family group, a split and a source. Internally a pipe marks each visible measure-ending barline. One permitted example is:
+A JSONL row pairs a PNG crop with ordered tokens, a work/family group and a dataset split. A pipe labels a visible measure-ending barline. For example, a two-note excerpt that ends mid-bar has this minimal training row:
 
 ```json
-{"image":"images/staff.png","tokens":["C4:q","D4:q","E4:h","|"],"group":"work-17","split":"train","source":"verified"}
+{"image":"images/bar12-start.png","tokens":["C4:q","D4:q"],"group":"work-17","split":"train","source":"verified"}
 ```
 
-Exact duplicate pages/crops are linked during dataset assembly. For the same work scanned differently, or when evaluating unfamiliar handwriting, set up `data/feedback/families.json` before the experiment. Map score IDs to common family identifiers so pieces, writers and derived versions you need held together stay in one partition. Automatic matching cannot identify every copy or writer. If you have photographed handwriting and printed pages, retain that distinction in your research manifests.
+For newly reviewed regions, the exported row includes `provenance` with the score revision, page and mapping IDs, pixel rectangle, ordered bar intervals, annotations and consent. The recognizer fits continuous excerpts with enough image columns for their labels. A region can still link disjoint passages or unsupported notation for editing. Identical pixels with conflicting melody labels are held out of the assembled corpus.
+
+Regions from one score stay in one partition, including overlapping crops. Exact duplicate pages/crops also link related groups. For different scans of the same work or writer, use `data/feedback/families.json` to map their score IDs to a common family before the experiment. When retraining an external checkpoint, choose evaluation works independent of its original training data as well.
 
 After collecting independent real training, validation and test groups, run the three-arm comparison. Replace RUN with the candidate directory name.
 
@@ -103,4 +126,4 @@ The comparison holds the optimizer budget and real validation set constant, pres
 | `models/`, `examples/` | Released checkpoint, evaluation report and a test staff |
 | `tests/` | Regression tests for the API, notation, review data and research tooling |
 
-Run `python -m unittest discover -s tests -v` from the project root. With Node.js available, `node --test tests/test_music_edits.mjs` also checks gesture-related score edits and tie playback. `SCORELAB_DATA` selects another storage location. Its default is the checkout's `data/` directory. Back up this directory to keep original uploads, score revisions, and verified training examples together.
+Run `python -m unittest discover -s tests -v` from the project root. With Node.js available, `node --test tests/*.mjs` checks score editing, playback and region selection. `SCORELAB_DATA` selects another storage location. Its default is the checkout's `data/` directory. To upgrade an existing installation, point the new version at your existing data directory. Back up this directory to keep original uploads, score revisions, and training examples together.

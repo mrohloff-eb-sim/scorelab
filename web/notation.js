@@ -261,7 +261,7 @@ function drawNote(parent, entry, measure, selected, editingMode) {
   const isRest = step === null;
   const color = selected ? ACCENT : INK;
   const group = shape(parent, "g", {
-    "data-measure-id": measure.id, "data-note-index": index,
+    "data-measure-id": measure.id, "data-note-index": index, "data-note-at": entry.at,
     "aria-label": `${entry.pitch} ${({ w: "whole", h: "half", q: "quarter", e: "eighth", s: "sixteenth" })[duration]}`,
     style: `cursor:${editingMode === "select" ? "grab" : "crosshair"};touch-action:none`,
   });
@@ -463,6 +463,21 @@ export class StaffEditor {
     if (this.score) this.render(this.score, this.selection);
   }
 
+  markSourceRanges(ranges) {
+    // Update highlights in place so changing the crop never interrupts a staff pointer gesture.
+    this.sourceRanges = ranges;
+    const byBar = new Map();
+    for (const range of ranges) {
+      if (!byBar.has(range.measure_id)) byBar.set(range.measure_id, []);
+      byBar.get(range.measure_id).push(range);
+    }
+    for (const note of this.svg.querySelectorAll('[data-note-at]')) {
+      const at = Number(note.dataset.noteAt);
+      const covered = byBar.get(note.dataset.measureId)?.some(r => r.start <= at && at < r.end);
+      note.toggleAttribute('data-source-covered', Boolean(covered));
+    }
+  }
+
   setEntryDuration(duration) {
     if (BEATS[duration]) this.entryDuration = duration;
   }
@@ -556,6 +571,7 @@ export class StaffEditor {
       top = bottom + 17;
     });
     if (hasSpans) drawSpans(this.svg, score.spans, this.byId, rows);
+    if (this.sourceRanges?.length) this.markSourceRanges(this.sourceRanges);
     const h = Math.ceil(top);
     this.svg.setAttribute("viewBox", `0 0 ${naturalWidth} ${h}`);
     this.svg.style.width = "100%";

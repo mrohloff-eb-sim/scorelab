@@ -1,0 +1,138 @@
+"""Integration checks for source fragments, migration, and consented training labels."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import main, store
+from research.feedback import reviewed_rows
+
+
+class RegionMappingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        mock_data = patch.object(main, "DATA", self.root)
+        mock_data.start()
+        self.addCleanup(mock_data.stop)
+        self.client = TestClient(main.app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        score = self.client.post("/api/scores", json={"title": "Split staff", "example": True}).json()
+        self.url = "/api/scores/" + score["id"]
+        self.doc = score["score"]
+        self.ids = [m["id"] for m in self.doc["measures"]]
+        self.page = self.upload()
+        self.box = [0, 0, self.page["width"], self.page["height"]]
+
+    def upload(self):
+        image = Path(__file__).resolve().parents[1] / "examples" / "staff.png"
+        result = self.client.post(self.url + "/pages", files={"files": ("original.png", image.read_bytes(), "image/png")})
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()["pages"][-1]
+
+    def part(self, i, start, end):
+        return {"measure_id": self.ids[i], "start": start, "end": end}
+
+    def body(self, *parts, **overrides):
+        return {"revision_id": 1, "page_id": self.page["id"], "box": self.box, "ranges": parts,
+                "verified": True, "consent": True, **overrides}
+
+    def create(self, body):
+        result = self.client.post(self.url + "/mappings", json=body)
+        self.assertEqual(result.status_code, 201, result.text)
+        return result.json()["mapping"]
+
+    def test_one_logical_bar_on_two_pages_and_overlap_in_both_directions(self):
+        other = self.upload()
+        first = self.create(self.body(self.part(0, 0, 8)))
+        second = self.create(self.body(self.part(0, 8, 16), self.part(1, 0, 4), page_id=other["id"]))
+        # Same paper and some of the same notes can occur in an independent overlapping crop.
+        overlap = self.create(self.body(self.part(0, 4, 12), box=[1, 0, *self.box[2:]]))
+        samples = {r["mapping_id"]: json.loads(r["tokens"]) for r in reviewed_rows(self.root)}
+        self.assertEqual(samples[first["id"]], ["C4:q", "E4:q"])
+        self.assertEqual(samples[second["id"]], ["G4:q", "E4:q", "|", "D4:q"])
+        self.assertEqual(samples[overlap["id"]], ["E4:q", "G4:q"])
+        detail = self.client.get(self.url).json()
+        self.assertEqual(len(detail["score"]["measures"]), 4)
+        self.assertEqual([m["page_id"] for m in detail["mappings"]], [self.page["id"], other["id"], self.page["id"]])
+        self.assertEqual(self.create(self.body(self.part(0, 0, 8)))["id"], first["id"])
+        self.assertEqual(len(self.client.get(self.url).json()["mappings"]), 3)
+
+    def test_invalidations_follow_the_excerpt_and_repair_requires_review(self):
+        left = self.create(self.body(self.part(0, 0, 8)))
+        right = self.create(self.body(self.part(0, 8, 16)))
+        self.doc["measures"][0]["tokens"][3] = "F4:q"
+        edited = self.client.put(self.url, json={"revision": 1, "score": self.doc}).json()
+        maps = {m["id"]: m for m in edited["mappings"]}
+        self.assertTrue(maps[left["id"]]["verified"])
+        self.assertTrue(maps[right["id"]]["stale"])
+        self.assertFalse(maps[right["id"]]["consent"])
+        self.assertEqual([r["mapping_id"] for r in reviewed_rows(self.root)], [left["id"]])
+        api = self.url + "/mappings/" + right["id"]
+        body = self.body(self.part(0, 8, 16), revision_id=2, version=right["version"])
+        self.assertEqual(self.client.put(api, json=body).status_code, 409)
+        body["version"] = maps[right["id"]]["version"]
+        remapped = self.client.put(api, json=body).json()["mapping"]
+        self.assertFalse(remapped["stale"])
+        self.assertEqual(len(reviewed_rows(self.root)), 2)
+        removed = self.client.delete(api, params={"version": remapped["version"], "revision_id": 2})
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertEqual([r["mapping_id"] for r in reviewed_rows(self.root)], [left["id"]])
+        self.assertEqual(self.client.delete(api).status_code, 404)
+
+    def test_gaps_notes_bounds_and_guarded_training(self):
+        # A discontinuous reading can be documented, but a sequence recognizer needs contiguous labels.
+        gap = self.create(self.body(self.part(0, 0, 4), self.part(2, 0, 4)))
+        self.assertFalse(gap["training_eligible"])
+        self.assertEqual(reviewed_rows(self.root), [])
+        for body in (self.body(self.part(0, 1, 8)), self.body(self.part(0, 4, 8), self.part(0, 0, 4)),
+                     self.body(self.part(0, 0, 4), box=[0, 0, 0, 1]),
+                     self.body(self.part(0, 0, 4), verified=False)):
+            self.assertEqual(self.client.post(self.url + "/mappings", json=body).status_code, 422)
+        revised = self.body(self.part(0, 0, 4), revision_id=5)
+        self.assertEqual(self.client.post(self.url + "/mappings", json=revised).status_code, 409)
+        external = self.body(self.part(0, 0, 4), page_id="different-score-or-missing")
+        self.assertEqual(self.client.post(self.url + "/mappings", json=external).status_code, 404)
+
+    def test_visible_barline_and_consent_belong_to_each_region(self):
+        # The cropped ending of a line may carry a barline, or omit it in a different image.
+        ending = self.part(0, 8, 16)
+        with_line = self.create(self.body(ending))
+        without_line = self.create(self.body({**ending, "barline": False}, box=[1, 0, *self.box[2:]]))
+        samples = {r["mapping_id"]: json.loads(r["tokens"]) for r in reviewed_rows(self.root)}
+        self.assertEqual(samples[with_line["id"]], ["G4:q", "E4:q", "|"])
+        self.assertEqual(samples[without_line["id"]], ["G4:q", "E4:q"])
+        body = self.body(ending, consent=False, version=with_line["version"])
+        response = self.client.put(self.url + "/mappings/" + with_line["id"], json=body)
+        self.assertTrue(response.json()["mapping"]["verified"], response.text)
+        self.assertEqual([r["mapping_id"] for r in reviewed_rows(self.root)], [without_line["id"]])
+
+    def test_legacy_migration_preserves_exact_crop_and_retracts_original_on_upgrade(self):
+        # Model a v0.3 workspace by retaining the old review and removing only the new schema.
+        old = {"page_id": self.page["id"], "box": self.box, "revision": 1,
+               "measure_ids": self.ids[:2], "consent": True}
+        result = self.client.post(self.url + "/verify", json=old)
+        self.assertTrue(result.json()["saved"], result.text)
+        with store.connect(self.root, write=True) as db:
+            db.execute("DROP TABLE region_mappings")
+            db.execute("DELETE FROM scorelab_migrations WHERE name='region_mappings'")
+        store.initialize(self.root)
+        migrated, = self.client.get(self.url).json()["mappings"]
+        self.assertEqual([p["measure_id"] for p in migrated["ranges"]], self.ids[:2])
+        self.assertTrue(migrated["verified"] and migrated["consent"])
+        self.assertEqual(len(reviewed_rows(self.root)), 1)
+        api = self.url + "/mappings/" + migrated["id"]
+        edited = self.client.put(api, json=self.body(self.part(0, 0, 4))).json()
+        self.assertEqual(len(edited["detail"]["mappings"]), 1)
+        snippet, = reviewed_rows(self.root)
+        self.assertEqual(json.loads(snippet["tokens"]), ["C4:q"])
+        self.assertEqual(snippet["mapping_id"], migrated["id"])
+        self.client.delete(api)
+        store.initialize(self.root)
+        self.assertEqual(self.client.get(self.url).json()["mappings"], [])
+        self.assertEqual(reviewed_rows(self.root), [])

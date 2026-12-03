@@ -22,6 +22,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from app.mapping_ranges import crop_training_reason
 from research.feedback import fingerprint, reviewed_rows
 from scanner.dataset import read_manifest
 
@@ -69,22 +70,46 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict]):
     for example in read_manifest(synthetic):
         with Image.open(example.image) as image:
             crop_hash = fingerprint(image)
+            reader_hash = fingerprint(image.convert("L"))
         # Identical images under different names count as the same observation.
         group = "synthetic:" + example.group
-        groups.link(group, ("pixels", crop_hash))
-        examples.append(dict(image=str(example.image), tokens=list(example.tokens), group=group,
-                             split=example.split, source=example.source or "synthetic", crop_sha256=crop_hash,
-                             reviewed=False))
+        groups.link(group, ("pixels", reader_hash))
+        row = dict(image=str(example.image), reader_hash=reader_hash, tokens=list(example.tokens), group=group,
+                   split=example.split, source=example.source or "synthetic", crop_sha256=crop_hash,
+                   reviewed=False, usable=True)
+        if example.crop_origin:
+            row["provenance"] = [example.crop_origin]
+            row["target_profile"] = "melody-ctc/v1"
+        examples.append(row)
     for review in reviews:
         group = "real:" + aliases.get(review["score_id"], review["score_id"])
         crop_hash = review["crop_hash"]
         path = (data_dir / "feedback" / "images" / f"{crop_hash}.png").resolve()
         if not path.is_file():
             raise ValueError(f"Missing verified crop {path}")
-        groups.link(group, ("pixels", crop_hash))
+        # The reader observes grayscale ink; a coloring change must not bypass deduplication.
+        labels = json.loads(review["tokens"])
+        with Image.open(path) as image:
+            dimensions = [0, 0, image.width, image.height]
+            reader_hash = review.get("gray_crop_hash") or fingerprint(image.convert("L"))
+        usable = crop_training_reason(dimensions, labels) is None
+        groups.link(group, ("pixels", reader_hash))
         groups.link(group, ("page", review["page_hash"]))
-        examples.append(dict(image=str(path), tokens=json.loads(review["tokens"]), group=group,
-                             split=real_split(group), source="verified", crop_sha256=crop_hash, reviewed=True))
+        if review.get("source_page_hash"):
+            groups.link(group, ("page", review["source_page_hash"]))
+        # Keep the pairing inspectable outside SQLite. Pixel boxes use page coordinates;
+        # logical ranges use half-open sixteenth-note offsets in their named musical bar.
+        origin = {"score_id": review["score_id"], "revision": review["revision"],
+                  "page_id": review["page_id"], "page_sha256": review.get("source_page_hash", review["page_hash"]),
+                  "box": json.loads(review["box"]), "verified": True, "consent": True}
+        if review.get("mapping_id") is not None:
+            origin.update(mapping_id=review["mapping_id"], ranges=json.loads(review["ranges"]),
+                          range_unit="sixteenth", annotations=json.loads(review["annotations"]))
+        else:
+            origin["whole_measures"] = json.loads(review["measures"])
+        examples.append(dict(image=str(path), tokens=labels, group=group,
+                             split=real_split(group), source="verified", crop_sha256=crop_hash,
+                             reviewed=True, reader_hash=reader_hash, usable=usable, origin=origin))
 
     strictest = {}
     by_crop = defaultdict(list)
@@ -95,13 +120,25 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict]):
         # A discovered duplicate can quarantine its related work, never pull a test crop into training.
         if priority[row["split"]] > priority.get(strictest.get(root), -1):
             strictest[root] = row["split"]
-        by_crop[row["crop_sha256"]].append(row)
+        by_crop[row.pop("reader_hash")].append(row)
 
     rows, real_versions = [], set()
     for crop_hash, matches in sorted(by_crop.items()):
         if len({tuple(row["tokens"]) for row in matches}) != 1:
             continue  # Conflicting targets on identical pixels need a new review.
-        row = next((row for row in matches if row["reviewed"]), matches[0])
+        # Older whole-bar reviews could be too narrow for CTC. They still link related
+        # works and quarantine label conflicts, but must not abort an otherwise viable run.
+        eligible = [row for row in matches if row["usable"]]
+        if not eligible:
+            continue
+        row = next((row for row in eligible if row["reviewed"]), eligible[0])
+        del row["usable"]
+        if row["reviewed"]:
+            # When several reviews have identical pixels and melody, all attributions
+            # stay inspectable while their shared example receives a single training weight.
+            row["provenance"] = [match["origin"] for match in matches if match["reviewed"]]
+            row["target_profile"] = "melody-ctc/v1"
+            del row["origin"]
         row["split"] = strictest[row["group"]]
         rows.append(row)
         if row.pop("reviewed") and row["split"] == "train":

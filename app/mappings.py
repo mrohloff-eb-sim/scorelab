@@ -1,0 +1,256 @@
+"""Persist links from source pixels to note-aligned intervals of a logical score."""
+
+from io import BytesIO
+import json
+
+from fastapi import APIRouter, HTTPException
+from PIL import Image
+from pydantic import BaseModel, Field, StrictBool, StrictInt
+
+from . import store
+from .notation import DURATIONS
+from .mapping_ranges import crop_training_reason, describe_ranges
+from research import feedback
+
+
+class BarRange(BaseModel):
+    # A range covers [start, end) in sixteenths; a visible ending barline is optional.
+    measure_id: str
+    start: StrictInt
+    end: StrictInt
+    barline: StrictBool | None = None
+
+
+class MappingInput(BaseModel):
+    revision_id: int = Field(ge=1)
+    page_id: str
+    box: list[StrictInt] = Field(min_length=4, max_length=4)
+    ranges: list[BarRange] = Field(min_length=1, max_length=1024)
+    verified: StrictBool = False
+    consent: StrictBool = False
+    version: int | None = Field(default=None, ge=1)
+
+
+def _describe(document, ranges, box):
+    description = describe_ranges(document, ranges)
+    if description["training_eligible"]:
+        reason = crop_training_reason(box, description["tokens"])
+        if reason:
+            description.update(training_eligible=False, training_reason=reason)
+    return description
+
+
+def _whole_ranges(document, ids):
+    selected = set(ids)
+    return [{"measure_id": bar["id"], "start": 0,
+             "end": sum(DURATIONS[token.rsplit(":", 1)[1]] for token in bar["tokens"])}
+            for bar in document["measures"] if bar["id"] in selected]
+
+
+def _public(row):
+    # Keep migration markers and signatures private; the browser needs only editable state.
+    return {"id": row["id"], "page_id": row["page_id"], "box": json.loads(row["box"]),
+            "ranges": json.loads(row["ranges"]), "revision_id": row["revision"],
+            "version": row["version"], "verified": bool(row["verified"]),
+            "consent": bool(row["consent"]), "stale": bool(row["stale"]),
+            "training_eligible": bool(row["eligible"]), "training_reason": row["reason"]}
+
+
+def list_mappings(db, sid):
+    return [_public(row) for row in db.execute(
+        "SELECT * FROM region_mappings WHERE score_id=? ORDER BY rowid", (sid,))]
+
+
+def _write(db, sid, pid, box, revision, desc, verified, consent, mid=None, legacy_key=None):
+    # The score revision guards musical edits; a separate version guards edits to this mapping.
+    mid = mid or store.new_id()
+    db.execute("""
+        INSERT INTO region_mappings
+        (id,score_id,page_id,box,ranges,signature,revision,verified,consent,eligible,reason,legacy_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          page_id=excluded.page_id, box=excluded.box, ranges=excluded.ranges,
+          signature=excluded.signature, revision=excluded.revision, verified=excluded.verified,
+          consent=excluded.consent, eligible=excluded.eligible, reason=excluded.reason,
+          legacy_key=excluded.legacy_key, stale=0, version=version+1
+        """, (mid, sid, pid, json.dumps(box), json.dumps(desc["ranges"]), desc["signature"],
+              revision, verified, consent, desc["training_eligible"], desc["training_reason"],
+              legacy_key))
+    return mid
+
+
+def _legacy(db, sid, doc, ids, page_id, box, revision, consent, eligible=None):
+    # First-generation examples are keyed by sorted measure IDs. Retain the key so editing or
+    # deleting the migrated mapping also retracts its original training label.
+    key = json.dumps(sorted(ids))
+    desc = _describe(doc, _whole_ranges(doc, ids), box)
+    if eligible is False:
+        desc.update(training_eligible=False, training_reason="Legacy review used the whole-bar vocabulary.")
+    existing = db.execute(
+        "SELECT id FROM region_mappings WHERE score_id=? AND page_id=? AND legacy_key=?",
+        (sid, page_id, key)).fetchone()
+    return _write(db, sid, page_id, box, revision, desc, True, consent,
+                  mid=existing["id"] if existing else None, legacy_key=key)
+
+
+def sync_legacy(db, sid, doc, body, eligible):
+    # Whole-bar clients can still withdraw their prior contribution by reviewing an intersecting
+    # measure. The new snippet endpoints manage consent separately for each independent crop.
+    changed = set(body.measure_ids)
+    for row in db.execute("""SELECT id,legacy_key FROM region_mappings
+                             WHERE score_id=? AND legacy_key IS NOT NULL AND consent=1""", (sid,)):
+        if changed.intersection(json.loads(row["legacy_key"])):
+            db.execute("UPDATE region_mappings SET consent=0,version=version+1 WHERE id=?", (row["id"],))
+    _legacy(db, sid, doc, body.measure_ids, body.page_id, body.box, body.revision,
+            eligible and body.consent, eligible=eligible)
+
+
+def initialize_mappings(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS region_mappings (
+        id TEXT PRIMARY KEY, score_id TEXT NOT NULL REFERENCES scores(id) ON DELETE CASCADE,
+        page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        box TEXT NOT NULL, ranges TEXT NOT NULL, signature TEXT NOT NULL, revision INTEGER NOT NULL,
+        verified INTEGER NOT NULL, consent INTEGER NOT NULL, eligible INTEGER NOT NULL, reason TEXT,
+        stale INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, legacy_key TEXT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS mappings_by_score ON region_mappings(score_id)")
+    db.execute("CREATE TABLE IF NOT EXISTS scorelab_migrations (name TEXT PRIMARY KEY)")
+    if db.execute("SELECT 1 FROM scorelab_migrations WHERE name='region_mappings'").fetchone():
+        return
+
+    # A v0.3 feedback row identifies its whole crop precisely. For local-only anchors, the old
+    # format stored no crop identity; group consecutive bars with identical page coordinates.
+    has_feedback = feedback.attach_store(db)
+    for row in db.execute("""SELECT s.id,s.revision,r.document FROM scores s JOIN revisions r
+                             ON s.id=r.score_id AND s.revision=r.rev
+                             WHERE EXISTS (SELECT 1 FROM anchors a WHERE a.score_id=s.id)"""):
+        sid, doc = row["id"], json.loads(row["document"])
+        anchors = store.active_anchors(db, sid, doc)
+        if has_feedback:
+            for sample in db.execute("""SELECT page_id,box,measures FROM feedback.examples
+                                        WHERE score_id=? AND tokens!='[]'""", (sid,)):
+                ids, box = json.loads(sample["measures"]), json.loads(sample["box"])
+                anchor = {"page_id": sample["page_id"], "box": box}
+                if all(anchors.get(mid) == anchor for mid in ids):
+                    _legacy(db, sid, doc, ids, sample["page_id"], box, row["revision"], True)
+                    for mid in ids:
+                        del anchors[mid]
+        group = []
+        last = None
+        for mid in [bar["id"] for bar in doc["measures"]] + [None]:
+            anchor = anchors.get(mid)
+            if group and anchor != last:
+                _legacy(db, sid, doc, group, last["page_id"], last["box"], row["revision"], False)
+                group = []
+            if anchor:
+                group.append(mid)
+            last = anchor
+    db.execute("INSERT INTO scorelab_migrations VALUES ('region_mappings')")
+
+
+def _remove_legacy_example(db, row):
+    if row["legacy_key"] is not None and feedback.attach_store(db):
+        db.execute("DELETE FROM feedback.examples WHERE score_id=? AND page_id=? AND measures=?",
+                   (row["score_id"], row["page_id"], row["legacy_key"]))
+
+
+def _detach_legacy(db, row):
+    if row["legacy_key"] is None:
+        return
+    _remove_legacy_example(db, row)
+    # Only remove the old anchor if it still points at this exact crop.
+    db.executemany("DELETE FROM anchors WHERE score_id=? AND page_id=? AND box=? AND measure_id=?",
+                   [(row["score_id"], row["page_id"], row["box"], mid)
+                    for mid in json.loads(row["legacy_key"])])
+
+
+def invalidate_changed(db, sid, document):
+    for row in db.execute("SELECT * FROM region_mappings WHERE score_id=? AND stale=0", (sid,)):
+        try:
+            desc = describe_ranges(document, json.loads(row["ranges"]))
+            if desc["signature"] == row["signature"]:
+                continue
+        except ValueError:
+            # A deleted measure or a moved note boundary leaves an editable mapping for repair.
+            pass
+        feedback.withdraw_mapping(db, sid, row["id"])
+        _remove_legacy_example(db, row)
+        db.execute("""UPDATE region_mappings SET stale=1,verified=0,consent=0,eligible=0,
+                      reason=?,version=version+1 WHERE id=?""",
+                   ("The mapped notation changed. Review the intervals against the source again.", row["id"]))
+
+
+def _find(db, sid, mid, version):
+    row = db.execute("SELECT * FROM region_mappings WHERE score_id=? AND id=?", (sid, mid)).fetchone()
+    if not row:
+        raise HTTPException(404, "Region mapping not found.")
+    if version is not None and row["version"] != version:
+        raise HTTPException(409, "This mapping changed. Reload the score before editing it again.")
+    return row
+
+
+def _persist(root, sid, body, mid=None):
+    with store.connect(root, write=True) as db:
+        score = store.current(db, sid)
+        store.check_revision(score, body.revision_id)
+        old = _find(db, sid, mid, body.version) if mid else None
+        if body.verified and score["parent"] is not None:
+            raise ValueError("Verify the written notation in the original score edition.")
+        if body.consent and not body.verified:
+            raise ValueError("Verify the region against its written notes before sharing it for training.")
+        page = db.execute("SELECT * FROM pages WHERE score_id=? AND id=?",
+                          (sid, body.page_id)).fetchone()
+        if not page:
+            raise HTTPException(404, "Source page not found.")
+        left, top, right, bottom = body.box
+        if not (0 <= left < right <= page["width"] and 0 <= top < bottom <= page["height"]):
+            raise ValueError("Draw a crop inside the source page.")
+        ranges = [item.model_dump(exclude_none=True) for item in body.ranges]
+        desc = _describe(json.loads(score["document"]), ranges, body.box)
+        # Repeated POSTs for an identical saved mapping are idempotent; overlapping boxes and
+        # shared bar intervals are independent even when just one pixel or one note differs.
+        duplicate = db.execute("""SELECT * FROM region_mappings WHERE score_id=? AND page_id=?
+            AND box=? AND ranges=? AND id!=?""", (sid, body.page_id, json.dumps(body.box),
+            json.dumps(desc["ranges"]), mid or "")).fetchone()
+        if duplicate:
+            if (not mid and not duplicate["stale"] and duplicate["verified"] == body.verified
+                    and duplicate["consent"] == body.consent):
+                return {"mapping": _public(duplicate), "detail": store.detail(db, sid)}
+            raise HTTPException(409, "This exact crop and set of intervals already has a mapping.")
+        if old:
+            _detach_legacy(db, old)
+        mid = _write(db, sid, body.page_id, body.box, body.revision_id, desc,
+                     body.verified, body.consent, mid=mid)
+        if body.verified and body.consent and desc["training_eligible"]:
+            with Image.open(BytesIO(page["png"])) as image:
+                feedback.record_mapping(root, connection=db, image=image, page_id=body.page_id,
+                    score_id=sid, mapping_id=mid, box=body.box, revision=body.revision_id, description=desc)
+        else:
+            feedback.withdraw_mapping(db, sid, mid)
+        return {"mapping": _public(_find(db, sid, mid, None)), "detail": store.detail(db, sid)}
+
+
+def router(data_root):
+    # Resolve the current workspace at request time, just like the editor's existing routes.
+    endpoints = APIRouter(prefix="/api/scores/{sid}/mappings")
+
+    @endpoints.post("", status_code=201)
+    def create_mapping(sid: str, body: MappingInput):
+        return _persist(data_root(), sid, body)
+
+    @endpoints.put("/{mid}")
+    def update_mapping(sid: str, mid: str, body: MappingInput):
+        return _persist(data_root(), sid, body, mid)
+
+    @endpoints.delete("/{mid}")
+    def delete_mapping(sid: str, mid: str, revision_id: int | None = None, version: int | None = None):
+        with store.connect(data_root(), write=True) as db:
+            score = store.current(db, sid)
+            if revision_id is not None:
+                store.check_revision(score, revision_id)
+            row = _find(db, sid, mid, version)
+            _detach_legacy(db, row)
+            feedback.withdraw_mapping(db, sid, mid)
+            db.execute("DELETE FROM region_mappings WHERE score_id=? AND id=?", (sid, mid))
+            return {"detail": store.detail(db, sid)}
+
+    return endpoints

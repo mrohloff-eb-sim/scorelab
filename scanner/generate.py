@@ -198,10 +198,47 @@ def _render(tokens, seed, variant):
         math.floor(min(x for x, _ in corners)), math.floor(min(y for _, y in corners)),
         math.ceil(max(x for x, _ in corners))+1, math.ceil(max(y for _, y in corners))+1,
     ]
+    # One cut within the first bar yields two excerpts from the same printed notes.
+    # Cut between noteheads; the little shared margin retains ink from beams and stems.
+    first_bar = tokens.index("|")
+    split = first_bar // 2
+    boundary = (events[split-1][1] + events[split][1]) / 2
+    img.info["snippet_cut"] = (split, round(boundary), max(1, round(.20*g)))
     return img
 
 
-def generate(out, pieces=150, seed=7, variants=2):
+def _snippet_rows(out, img, row):
+    """Crop a page twice while retaining the piece ID, split and logical measure timeline."""
+    split, boundary, overlap = img.info["snippet_cut"]
+    parts = [(0, split, 0, boundary + overlap),
+             (split, len(row["tokens"]), boundary - overlap, img.width)]
+    for number, (start, stop, left, right) in enumerate(parts, 1):
+        ranges = []
+        measure = 1
+        tick = 0
+        for index, token in enumerate(row["tokens"]):
+            if token == "|":
+                if start <= index < stop:
+                    ranges[-1]["barline"] = True
+                tick = 0
+                measure += 1
+                continue
+            duration = 2*TICKS[token.split(":")[1]]  # The editor uses sixteenth-note ticks.
+            if start <= index < stop:
+                measure_id = f"{row['group']}-m{measure}"
+                if not ranges or ranges[-1]["measure_id"] != measure_id:
+                    ranges.append(dict(measure_id=measure_id, start=tick, end=tick, barline=False))
+                ranges[-1]["end"] = tick + duration
+            tick += duration
+        name = f"{row['image'][:-4]}-part{number}.png"
+        box = [left, 0, right, img.height]
+        img.crop(tuple(box)).save(out/name)
+        yield dict(image=name, tokens=row["tokens"][start:stop], source=row["source"],
+                   style=row["style"], group=row["group"], split=row["split"],
+                   parent_image=row["image"], box=box, ranges=ranges)
+
+
+def generate(out, pieces=150, seed=7, variants=2, snippets=False):
     if pieces < 3 or variants < 1:
         raise ValueError("Choose at least three pieces and one variant to cover all splits.")
     out = Path(out)
@@ -231,6 +268,10 @@ def generate(out, pieces=150, seed=7, variants=2):
                            source="synthetic", style="print" if variant == 0 else "simulated_photo")
                 handle.write(json.dumps(row) + "\n")
                 counts[split] += 1
+                if snippets:
+                    for excerpt in _snippet_rows(out, img, row):
+                        handle.write(json.dumps(excerpt) + "\n")
+                        counts[split] += 1
     return counts
 
 
@@ -240,8 +281,9 @@ def main():
     parser.add_argument("--pieces", type=int, default=150)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--variants", type=int, default=2)
+    parser.add_argument("--snippets", action="store_true", help="also render two overlapping excerpts per staff")
     args = parser.parse_args()
-    print(json.dumps(generate(args.out, args.pieces, args.seed, args.variants)))
+    print(json.dumps(generate(args.out, args.pieces, args.seed, args.variants, args.snippets)))
 
 
 if __name__ == "__main__":

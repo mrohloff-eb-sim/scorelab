@@ -1,3 +1,5 @@
+import {boundaries, covers, describeRange, matchPassages, orderedRanges, wholeBar} from './region-ranges.js';
+
 /* The inspector keeps scan-space coordinates independent of the displayed image size. */
 const SVG = 'http://www.w3.org/2000/svg';
 const xmlFile = name => /\.(xml|musicxml|mxl)$/i.test(name);
@@ -17,50 +19,95 @@ export class SourcePanel {
     this.region = null;
     this.drawing = false;
     this.generation = 0;
-    this.range = 1;
+    this.ranges = [];
+    this.mappingId = null;
+    this.dirty = false;
     this.consent = false;
     this.activeScore = null;
     this.detail = null;
   }
 
   update(detail) {
-    const oldPage = this.detail?.pages.find(p => p.id === this.pageId);
+    const previousPage = this.detail?.pages.find(p => p.id === this.pageId);
+    const switched = this.activeScore !== detail.id;
     this.detail = detail;
-    if (this.activeScore !== detail.id) {
-      this.activeScore = detail.id;
-      this.consent = false;
-      this.pageId = null;
-      this.range = 1;
-    }
+    this.activeScore = detail.id;
     const page = detail.pages.find(p => p.id === this.pageId) || detail.pages[0];
-    if (!page || !oldPage || oldPage.id !== page.id || oldPage.url !== page.url) {
-      this.region = null;
-      this.preview = null;
-      this.drawing = false;
+    if (switched || !page || previousPage?.id !== page.id || previousPage?.url !== page.url) {
+      this.pageId = page?.id;
+      this.clearRegion();
+      this.followSelection();
+    } else if (this.mappingId) {
+      const saved = this.mappings().find(mapping => mapping.id === this.mappingId);
+      if (!saved) this.clearRegion();
+      else if (!this.dirty) this.loadMapping(saved);
+      else if (saved.stale && saved.version===this.mappingVersion+1 && this.savedGeometry===this.geometry(saved)) {
+        // Saving an edit to these notes invalidates this exact mapping on the server.
+        this.mappingVersion=saved.version;
+        this.consent=false;
+      }
+    } else if (this.autoRange) {
+      this.ranges = [wholeBar(this.currentBar())];
     }
-    this.pageId = page?.id;
-    this.followAnchor();
     this.render();
   }
 
-  followAnchor(force = false) {
-    const measure = this.actions.measureId();
-    if (!force && this.anchorMeasure === measure && this.anchorScore === this.detail.id) return;
-    this.anchorMeasure = measure;
-    this.anchorScore = this.detail.id;
-    const anchor = this.detail.anchors?.[measure];
-    if (anchor && this.detail.pages.some(page => page.id === anchor.page_id)) {
-      this.pageId = anchor.page_id;
-      this.region = [...anchor.box];
-      this.drawing = false;
-    }
+  mappings() { return this.detail.mappings || []; }
+  currentBar() { return this.detail.score.measures.find(bar => bar.id === this.actions.measureId()) || this.detail.score.measures[0]; }
+
+  clearRegion() {
+    this.region = null;
+    this.preview = null;
+    this.mappingId = null;
+    this.consent = false;
+    this.drawing = false;
+    this.dirty = false;
+    this.autoRange = true;
+    this.ranges = [wholeBar(this.currentBar())];
   }
 
-  refreshSelection(force = false) {
-    // Switching the destination must never silently apply an earlier scan preview.
+  geometry(mapping) { return JSON.stringify([mapping.page_id,mapping.box,mapping.ranges]); }
+
+  loadMapping(mapping, focus = false) {
+    this.mappingId = mapping.id;
+    this.mappingVersion = mapping.version;
+    this.savedGeometry = this.geometry(mapping);
+    this.pageId = mapping.page_id;
+    this.region = [...mapping.box];
+    this.ranges = mapping.ranges.map(r => ({...r}));
+    this.autoRange = false;
+    this.dirty = false;
+    this.drawing = false;
+    this.consent = Boolean(mapping.consent);
     this.preview = null;
-    this.range = 1;
-    if (this.detail) { this.followAnchor(force); this.render(); }
+    if (focus && this.ranges.length) this.actions.focusRange(this.ranges[0]);
+  }
+
+  matchingMappings() {
+    return this.mappings().filter(mapping => mapping.ranges.some(r => covers(r, this.currentBar(), this.actions.noteIndex())));
+  }
+
+  followSelection() {
+    // Keep an unsaved crop available while the user chooses its target in the score.
+    if (this.dirty) return;
+    const hits = this.matchingMappings();
+    const match = hits.find(m => m.id === this.mappingId) || hits.find(m => m.page_id === this.pageId) || hits[0];
+    if (match) this.loadMapping(match);
+    else this.clearRegion();
+  }
+
+  refreshSelection() {
+    if (!this.detail) return;
+    if (this.dirty && this.autoRange) this.ranges = [wholeBar(this.currentBar())];
+    else this.followSelection();
+    this.preview = null;
+    this.render();
+  }
+
+  newCrop(box) {
+    this.clearRegion();
+    this.region = [...box];
+    this.dirty = true;
   }
 
   button(label, fn, className = 'btn small') {
@@ -86,14 +133,13 @@ export class SourcePanel {
 
   changePage(id) {
     this.pageId = id;
-    this.region = null;
-    this.preview = null;
-    this.drawing = false;
+    this.clearRegion();
     this.render();
   }
 
   render() {
     if (!this.detail) return;
+    this.actions.highlight(this.tab === 'source' && this.region ? this.ranges : []);
     const version = ++this.generation;
     const root = this.root;
     root.replaceChildren(el('h2','Inspector'));
@@ -177,55 +223,205 @@ export class SourcePanel {
       li.append(name,up,down);list.append(li);
     });
     root.append(list,el('p','Drag pages to reorder. Drop a new image onto a page to replace it.','hint'));
+    this.renderMappings(root);
     this.drawPage(root,page);
     const tools = el('div',undefined,'actionset');
-    tools.append(this.button(this.drawing?'Cancel drawing':'Draw region',()=>{
-      this.drawing=!this.drawing;this.render();
+    tools.append(this.button(this.drawing ? 'Cancel drawing' : 'Draw region', () => {
+      this.drawing = this.drawing ? false : 'new'; this.render();
+    }));
+    if (this.mappingId && !this.drawing) tools.append(this.button('Redraw selected region', () => {
+      this.drawing = 'edit'; this.render();
     }));
     const replacement=el('input');replacement.type='file';replacement.hidden=true;
     replacement.accept='.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp';
     replacement.onchange=()=>{if(replacement.files.length)this.run(()=>this.actions.replace(page.id,replacement.files[0]));};
     tools.append(this.button('Replace page',()=>replacement.click()),replacement);
     root.append(tools);
-    root.append(el('p',this.drawing?'Drag a box around one staff, including its clef and the final barline.':this.region?'Selected region is outlined.':'Select a detected staff or draw a region around one staff.','hint'));
+    if (this.drawing) root.append(el('p','Drag around the music on this line. Regions can overlap to include slurs and other markings.','hint'));
+    else if (!this.region) root.append(el('p','Select a detected staff or draw a box around a passage.','hint'));
+    if (!this.region) return;
+    this.renderRanges(root);
     const scan=this.button('Scan selected region',async()=>{
       const savedPage=this.pageId, savedBox=this.region?.join(',');
       const result=await this.actions.recognize(page.id,this.region);
       if(this.pageId!==savedPage || this.region?.join(',')!==savedBox)return;
-      this.preview=result;this.render();
+      this.preview=result;
+      if(!this.mappingId && result.tokens?.length){
+        const matches=matchPassages(this.detail.score,result.tokens);
+        this.preview.matches=matches;
+        if(matches.count===1 && this.autoRange)this.useMatch(0);
+      }
+      this.render();
     });
-    scan.disabled=!this.region || !this.actions.ready();
+    scan.disabled=!this.actions.ready();
     root.append(scan);
     if(!this.actions.ready())root.append(el('p','Scanner model unavailable. Enter the notes manually or import MusicXML.','hint'));
-    const available=this.actions.availableBars();
-    const label=el('label',undefined,'inline');
-    const count=el('input');count.type='number';count.min=1;count.max=available;
-    count.value=Math.min(this.range,available);count.setAttribute('aria-label','Number of target measures');
-    count.onchange=()=>{this.range=Math.max(1,Math.min(available,Number(count.value)||1));this.render();};
-    label.append(el('span','Target measures'),count,el('span','from bar '+this.actions.barNumber()));
-    root.append(el('hr'),label);
     if(this.preview) {
       const p=el('div',undefined,'result');
       const notes=this.preview.tokens || [];
       p.append(el('strong','Scan suggestion'),el('div',notes.join(' ') || 'No notes detected.'));
-      if(notes.length)p.append(this.button('Apply to selected bars',()=>{this.actions.apply(notes,this.range);this.preview=null;this.render();}));
+      const matches=this.preview.matches;
+      if(matches?.count===0)p.append(el('p','No exact match in the score. Set the passage manually or apply the suggestion.','hint'));
+      if(matches?.count) {
+        const selected=this.preview.matchIndex;
+        if(matches.count===1 && selected===0)p.append(el('p','One exact match. The mapped passage is filled in for review.','hint'));
+        else {
+          const label=el('label',undefined,'match-choice');label.append(el('span',`${matches.count} matching ${matches.count===1?'passage':'passages'}`));
+          const input=el('select');input.setAttribute('aria-label','Matching passages');
+          input.append(new Option('Choose a passage…',''),new Option('Use my manual range','manual'));
+          matches.passages.forEach((ranges,i)=>input.append(new Option(ranges.map(r=>describeRange(this.detail.score,r)).join(', '),String(i))));
+          input.value=selected===undefined?'':String(selected);
+          input.onchange=()=>{
+            if(input.value==='manual') this.preview.matchIndex='manual';
+            else if(input.value!=='') this.useMatch(Number(input.value));
+            this.render();
+          };
+          label.append(input);p.append(label);
+          if(matches.count>matches.passages.length)p.append(el('p',`Showing the first ${matches.passages.length}. Use the range controls for another occurrence.`,'hint'));
+        }
+      }
+      if(notes.length && (!(matches?.count) || this.preview.matchIndex==='manual'))p.append(this.button(this.autoRange?'Apply to selected bars':'Apply to mapped ranges',()=>{
+        const first=this.ranges[0], bar=this.detail.score.measures.find(m=>m.id===first.measure_id);
+        if(this.autoRange || (this.ranges.length===1 && bar && !bar.tokens.length)){
+          // Transcribing a saved empty mapping keeps its original box and mapping ID.
+          this.dirty=true;
+          const updated=this.actions.apply(notes,1,first.measure_id);
+          if(updated){this.ranges=updated;this.autoRange=false;this.preview=null;this.render();}
+        } else this.actions.applyRanges(orderedRanges(this.detail.score,this.ranges),notes);
+      }));
       root.append(p);
     }
     const opt=el('label',undefined,'opt');
     const check=el('input');check.type='checkbox';check.checked=this.consent;
-    check.onchange=()=>{this.consent=check.checked;};
+    check.onchange=()=>{this.consent=check.checked; this.dirty=true;};
     opt.append(check,el('span','Contribute this verified region to scanner training.'));
-    const verify=this.button('Verify against original',async()=>{
-      const result=await this.actions.verify(page.id,this.region,this.range,this.consent);
-      // The score can be verified even when its written markings exceed the scanner vocabulary.
-      if(this.consent && result.training_eligible===false) {
-        this.actions.notice('Source region verified. The current scanner cannot train on these markings.');
-      } else {
-        this.actions.notice(result.saved?'Source region verified and added to training.':'Source region verified.');
+    const save = async verified => {
+      const result = await this.actions.saveMapping(this.mappingId,{
+        page_id:this.pageId, box:[...this.region], ranges:orderedRanges(this.detail.score,this.ranges),
+        verified, consent:verified && this.consent, version:this.mappingId ? this.mappingVersion : undefined
+      });
+      this.loadMapping(result);this.render();
+      const status = !verified ? 'Draft mapping saved.' : !this.consent ? 'Source region verified.'
+        : result.training_eligible ? 'Source region verified and added to training.' : 'Source region verified. '+(result.training_reason || 'This passage cannot be used for training.');
+      this.actions.notice(status);
+    };
+    const buttons=el('div',undefined,'actionset');
+    const draft=this.button('Save as draft',()=>save(false));
+    const verify=this.button('Verify against original',()=>save(true),'btn small primary');
+    draft.disabled=verify.disabled=Boolean(this.preview?.matches?.count && this.preview.matchIndex===undefined);
+    buttons.append(draft,verify);
+    if(this.mappingId) buttons.append(this.button('Remove mapping',async()=>{
+      if(await this.actions.deleteMapping(this.mappingId,this.mappingVersion)) {
+        this.clearRegion(); this.render(); this.actions.notice('Region mapping removed.');
       }
+    },'btn small danger-text'));
+    root.append(opt,buttons);
+  }
+
+  useMatch(index) {
+    // Suggestions remain local and unverified until explicitly saved or reviewed.
+    this.ranges=this.preview.matches.passages[index].map(range=>({...range}));
+    this.preview.matchIndex=index;
+    this.autoRange=false;
+    this.dirty=true;
+    this.actions.focusRange(this.ranges[0]);
+  }
+
+  renderMappings(root) {
+    const mappings = this.mappings();
+    if (!mappings.length) return;
+    const field = el('label',undefined,'mapping-picker');
+    const choose = el('select');
+    choose.append(new Option('Choose a saved region…',''));
+    // A selector keeps nested or identical boxes reachable, including links on other pages.
+    this.detail.pages.forEach((page,pageIndex) => {
+      const group = el('optgroup');group.label='Page '+(pageIndex+1)+' · '+page.name;
+      mappings.filter(m=>m.page_id===page.id).forEach((m,i)=>{
+        const summary = m.ranges.map(r=>describeRange(this.detail.score,r)).join(', ');
+        group.append(new Option(`${i+1}. ${summary} · ${m.stale ? 'Needs review' : m.verified ? 'Verified' : 'Draft'}`,m.id));
+      });
+      if(group.children.length)choose.append(group);
     });
-    verify.disabled=!this.region;
-    root.append(opt,verify);
+    choose.value=this.mappingId || '';
+    choose.onchange=()=>{
+      const mapping=mappings.find(m=>m.id===choose.value);
+      if(mapping)this.loadMapping(mapping,true); else this.clearRegion();
+      this.render();
+    };
+    field.append(el('span','Saved regions','source-label'),choose);root.append(field);
+    const hits = this.matchingMappings();
+    if (hits.length>1) {
+      const links=el('div',undefined,'mapping-links');
+      links.append(el('span','Regions for this selection','hint'));
+      for(const m of hits){
+        const page=this.detail.pages.findIndex(p=>p.id===m.page_id)+1;
+        const ordinal=mappings.filter(r=>r.page_id===m.page_id).findIndex(r=>r.id===m.id)+1;
+        const b=this.button(`P${page} · R${ordinal}`,()=>{this.loadMapping(m);this.render();},'btn small');
+        b.setAttribute('aria-pressed',String(m.id===this.mappingId));links.append(b);
+      }
+      root.append(links);
+    }
+  }
+
+  renderRanges(root) {
+    const score=this.detail.score, bars=score.measures;
+    const wrap=el('section',undefined,'mapping-ranges');
+    wrap.setAttribute('aria-label','Mapped passage');
+    wrap.append(el('h3','Mapped passage'));
+    const current=this.mappings().find(m=>m.id===this.mappingId);
+    if(current?.verified && current.consent && !current.training_eligible && current.training_reason) {
+      wrap.append(el('p',current.training_reason,'hint'));
+    }
+    if(current?.stale) wrap.append(el('p','The notation changed. Check the highlighted events and verify this passage again.','hint'));
+    wrap.append(el('p','Choose the first and last note or rest visible in the crop. For a bar split over two lines, map each crop to its part of the same bar.','hint'));
+    const changed = () => {this.dirty=true;this.autoRange=false;this.preview=null;this.render();};
+    this.ranges.forEach((range,i)=>{
+      const section=el('fieldset',undefined,'mapping-range');
+      section.append(el('legend','Range '+(i+1)));
+      const select = (name,options,value,change) => {
+        const field=el('label'), input=el('select');
+        field.append(el('span',name),input);
+        input.setAttribute('aria-label',`${name} for range ${i+1}`);
+        for (const [label,val] of options) input.append(new Option(label,String(val)));
+        input.value=String(value);
+        if(input.selectedIndex===-1) { const opt=new Option('Choose…','',true,true);opt.disabled=true;input.prepend(opt); }
+        input.onchange=()=>{change(input.value);changed();};
+        section.append(field);
+      };
+      select('Bar',bars.map((bar,n)=>['Bar '+(n+1),bar.id]),range.measure_id,id=>{
+        this.ranges[i]=wholeBar(bars.find(bar=>bar.id===id));
+      });
+      const bar=bars.find(bar=>bar.id===range.measure_id);
+      if(bar?.tokens.length) {
+        const ticks=boundaries(bar);
+        const name = (token,n) => `${n+1} · ${token}`;
+        select('First event',bar.tokens.map((token,n)=>[name(token,n),ticks[n]]),range.start,v=>{
+          range.start=Number(v);
+          if(range.start>=range.end){range.end=ticks[ticks.indexOf(range.start)+1];delete range.barline;}
+        });
+        select('Last event',bar.tokens.map((token,n)=>[name(token,n),ticks[n+1]]),range.end,v=>{
+          range.end=Number(v);
+          if(range.end<=range.start)range.start=ticks[ticks.indexOf(range.end)-1];
+          delete range.barline;
+        });
+        if(range.end===ticks.at(-1)) {
+          const label=el('label',undefined,'barline-control');
+          const input=el('input');input.type='checkbox';input.checked=range.barline!==false;
+          input.onchange=()=>{range.barline=input.checked;changed();};
+          label.append(input,el('span','Closing barline visible'));section.append(label);
+        }
+      } else if (bar) section.append(el('p','Empty bar · enter notes or scan this region.','hint'));
+      if(this.ranges.length>1)section.append(this.button('Remove range',()=>{this.ranges.splice(i,1);changed();},'tiny danger-text'));
+      wrap.append(section);
+    });
+    wrap.append(this.button('Add bar range',()=>{
+      const last=this.ranges.at(-1), index=bars.findIndex(bar=>bar.id===last.measure_id);
+      // A suffix of the last bar or the following bar makes a useful starting point for the next range.
+      const bar=bars[index], end=bar && boundaries(bar).at(-1);
+      this.ranges.push(bar && last.end<end ? {measure_id:bar.id,start:last.end,end} : wholeBar(bars[Math.min(bars.length-1,index+1)]));
+      changed();
+    }));
+    root.append(wrap);
   }
 
   drawPage(root,page) {
@@ -252,7 +448,13 @@ export class SourcePanel {
     (page.regions||[]).forEach((box,i)=>{
       const r=rect(box,false);
       r.setAttribute('role','button');r.setAttribute('tabindex','0');r.setAttribute('aria-label','Select staff region '+(i+1));
-      const select=()=>{if(!this.drawing){this.region=[...box];this.preview=null;this.render();}};
+      const select=()=>{if(!this.drawing){this.newCrop(box);this.render();}};
+      r.onclick=select;r.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}};
+    });
+    this.mappings().filter(m=>m.page_id===page.id).forEach((m,i)=>{
+      const r=rect(m.box,false);r.setAttribute('stroke-dasharray','5 2');
+      r.setAttribute('role','button');r.setAttribute('tabindex','0');r.setAttribute('aria-label','Select mapped region '+(i+1));
+      const select=()=>{if(!this.drawing){this.loadMapping(m,true);this.render();}};
       r.onclick=select;r.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}};
     });
     if(this.region)rect(this.region,true).setAttribute('pointer-events','none');
@@ -271,7 +473,8 @@ export class SourcePanel {
     };
     svg.onpointerup=()=>{
       if(box && box[2]-box[0]>=5 && box[3]-box[1]>=5) {
-        this.region=box;this.preview=null;this.drawing=false;
+        if(this.drawing==='edit'){this.region=box;this.preview=null;this.dirty=true;this.drawing=false;}
+        else this.newCrop(box);
       }
       this.render();
     };

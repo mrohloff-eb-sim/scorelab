@@ -18,8 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import notation, store
+from . import mappings, notation, score_delete, store
 from .images import MAX_BYTES, MAX_PAGES, decode
+from .training_admin import training_router
 
 BASE = Path(__file__).resolve().parents[1]
 # The default location is relative to the checkout; an environment override is useful in tests.
@@ -36,7 +37,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.4.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -96,14 +97,18 @@ def model_path():
     return _demo_model
 
 
-@lru_cache(maxsize=4)
-def model_hash(path, mtime_ns, size):
+def checkpoint_version(stream):
     # Stream the checkpoint in bounded chunks; Python 3.10 supports this SHA-256 API.
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()[:12]
+
+
+@lru_cache(maxsize=4)
+def model_hash(path, mtime_ns, size):
+    with open(path, "rb") as stream:
+        return checkpoint_version(stream)
 
 
 def model_info():
@@ -132,14 +137,19 @@ def scores():
         return [dict(row) for row in db.execute("SELECT id,title FROM scores ORDER BY rowid DESC")]
 
 
+def initial_document(title, example=False):
+    """Build the same starting notation for a new score and the first-launch example."""
+    phrases = [["C4:q","E4:q","G4:q","E4:q"], ["D4:q","F4:q","A4:h"],
+               ["G4:q","E4:e","F4:e","G4:q","D4:q"], ["C4:h","R:h"]] if example else [[]]
+    doc = {"title": title.strip() or "Untitled score", "fifths": 0, "beats": 4,
+           "beat_type": 4, "measures": [{"id": store.new_id(), "tokens": p} for p in phrases]}
+    return notation.validate_score(doc)
+
+
 @app.post("/api/scores", status_code=201)
 def new_score(body: NewScore):
-    phrases = [["C4:q","E4:q","G4:q","E4:q"], ["D4:q","F4:q","A4:h"],
-               ["G4:q","E4:e","F4:e","G4:q","D4:q"], ["C4:h","R:h"]] if body.example else [[]]
-    doc = {"title": body.title.strip() or "Untitled score", "fifths": 0, "beats": 4,
-           "beat_type": 4, "measures": [{"id": store.new_id(), "tokens": p} for p in phrases]}
     with store.connect(DATA, write=True) as db:
-        return store.create(db, notation.validate_score(doc))
+        return store.create(db, initial_document(body.title, body.example))
 
 
 @app.get("/api/scores/{sid}")
@@ -260,6 +270,8 @@ def upload_pages(sid: str, files: list[UploadFile] = File(...)):
             raise HTTPException(422, "Upload at most 20 pages at a time.")
         batches.append((name, data, pages))
     with store.connect(DATA, write=True) as db:
+        # A score may have been deleted in another tab during a large PDF decode.
+        store.current(db, sid)
         pos = db.execute("SELECT COALESCE(MAX(position),-1)+1 FROM pages WHERE score_id=?",
                          (sid,)).fetchone()[0]
         for name, data, pages in batches:
@@ -291,6 +303,10 @@ def replace_page(sid: str, pid: str, file: UploadFile = File(...)):
         store.withdraw_contributions(db, sid, page_id=pid)
         db.execute("DELETE FROM pages WHERE id=?", (pid,))
         insert_pages(db, sid, name, data, pages, old["position"])
+        # A multipage original is retained while at least one of its pages is in use.
+        db.execute("""DELETE FROM originals WHERE id=?
+                      AND NOT EXISTS (SELECT 1 FROM pages WHERE original_id=originals.id)""",
+                   (old["original_id"],))
         return store.detail(db, sid)
 
 
@@ -307,16 +323,21 @@ def source_image(db, sid, region):
 def recognize(sid: str, body: Region):
     with store.connect(DATA) as db:
         image = source_image(db, sid, body).crop(tuple(body.box))
-    info = model_info()
-    if not info["model_ready"]:
+    path = model_path()
+    if not path.is_file() or find_spec("torch") is None:
         raise HTTPException(503, "Install the machine-learning dependencies and configure a trained checkpoint to scan.")
     # Import lazily so editing, uploads and verification work with only the base install.
-    from scanner.infer import predict
+    from scanner.infer import load_model, predict_with_model
     import torch
     with inference_lock:
         torch.set_num_threads(min(4, os.cpu_count() or 1))
-        tokens = predict(image, model_path())
-    return {"tokens": tokens, "model": info["model_version"]}
+        # Pin the opened file so activation in another tab cannot misattribute a prediction.
+        with path.open("rb") as stream:
+            version = checkpoint_version(stream)
+            stream.seek(0)
+            model = load_model(stream)
+        tokens = predict_with_model(image, model)
+    return {"tokens": tokens, "model": version}
 
 
 @app.post("/api/scores/{sid}/verify")
@@ -360,8 +381,13 @@ def verify(sid: str, body: Confirmation):
         for bar in selected:
             db.execute("INSERT OR REPLACE INTO anchors VALUES (?,?,?,?,?)", (
                 sid, bar["id"], body.page_id, json.dumps(body.box), marks[bar["id"]].signature))
+        mappings.sync_legacy(db, sid, doc, body, eligible)
         anchors = store.active_anchors(db, sid, doc)
     return {"saved": saved, "did_verify": True, "training_eligible": eligible, "anchors": anchors}
 
 
+# Register JSON endpoints first so the editor's static-file mount cannot shadow them.
+app.include_router(mappings.router(lambda: DATA))
+app.include_router(score_delete.router)
+app.include_router(training_router(lambda: DATA, model_path, lambda: MODEL, lambda: _demo_model))
 app.mount("/", StaticFiles(directory=BASE / "web", html=True), name="editor")

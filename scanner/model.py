@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
-from .dataset import HEIGHT, VOCAB
+from .dataset import HEIGHT, HORIZONTAL_STRIDE, VOCAB
 
 
 MODEL_FORMAT = "staff-crnn-ctc-v1"
@@ -12,7 +12,7 @@ MODEL_FORMAT = "staff-crnn-ctc-v1"
 
 def output_lengths(widths: torch.Tensor) -> torch.Tensor:
     # Only the first two pooling layers reduce time (horizontal resolution).
-    return widths // 4
+    return widths // HORIZONTAL_STRIDE
 
 
 class StaffReader(nn.Module):

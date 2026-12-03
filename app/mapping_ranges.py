@@ -1,0 +1,106 @@
+"""Resolve a source region's half-open ranges against one logical score revision."""
+
+import hashlib
+import json
+
+from app.notation import DURATIONS
+from scanner.dataset import HEIGHT, HORIZONTAL_STRIDE, MAX_STAFF_WIDTH, MIN_STAFF_HEIGHT, TOKEN_ID, required_ctc_steps
+
+
+def _boundaries(bar):
+    # The score is monophonic, so each event starts where its predecessor ends.
+    ticks = [0]
+    for event in bar["tokens"]:
+        ticks.append(ticks[-1] + DURATIONS[event.split(":")[-1]])
+    return ticks
+
+
+def describe_ranges(document, ranges):
+    """Build the exact melody target and the written annotations intersecting it."""
+    if not isinstance(ranges, list) or not ranges:
+        raise ValueError("Select at least one bar or part of a bar.")
+    bars = document["measures"]
+    order = {bar["id"]: i for i, bar in enumerate(bars)}
+    bounds = {}
+    segments, output_ranges, tokens, chords = [], [], [], []
+    has_gap = False
+    has_empty = False
+    for part in ranges:
+        if not isinstance(part, dict) or set(part) - {"measure_id", "start", "end", "barline"}:
+            raise ValueError("A range needs a measure ID, start and end.")
+        mid, start, end = part.get("measure_id"), part.get("start"), part.get("end")
+        if not isinstance(mid, str) or mid not in order:
+            raise ValueError("The mapped measure no longer exists.")
+        index = order[mid]
+        bar = bars[index]
+        if mid not in bounds:
+            bounds[mid] = _boundaries(bar)
+        boundaries = bounds[mid]
+        if (type(start) is not int or type(end) is not int or start not in boundaries or
+                end not in boundaries or (start >= end and not (start == end == 0 and not bar["tokens"]))):
+            raise ValueError("Choose start and end on written event boundaries, in reading order.")
+        barline = part.get("barline", bool(bar["tokens"]) and end == boundaries[-1])
+        if type(barline) is not bool or (barline and end != boundaries[-1]):
+            raise ValueError("A closing barline can only be marked at the end of its musical bar.")
+        if segments:
+            prev_index, prev_mid, _, prev_end = segments[-1]
+            if index < prev_index or (index == prev_index and (start < prev_end or not bar["tokens"])):
+                raise ValueError("Order ranges by their place in the score and avoid repeating events within one region.")
+            contiguous = ((index == prev_index and start == prev_end) or
+                          (index == prev_index + 1 and prev_end == bounds[prev_mid][-1] and start == 0))
+            has_gap = has_gap or not contiguous
+        segments.append((index, mid, start, end))
+        output_ranges.append({"measure_id": mid, "start": start, "end": end, "barline": barline})
+        has_empty = has_empty or not bar["tokens"]
+        tokens.extend(bar["tokens"][boundaries.index(start):boundaries.index(end)])
+        if barline:
+            tokens.append("|")
+        chords.extend({"measure_id": mid, **chord} for chord in bar.get("chords", [])
+                      if start <= chord["at"] < end or
+                      (not bar["tokens"] and chord["at"] == 0))
+
+    def endpoint(point):
+        mid = point["measureId"]
+        if mid not in bounds:
+            bounds[mid] = _boundaries(bars[order[mid]])
+        return {"measure_id": mid, "at": bounds[mid][point["index"]],
+                "token": bars[order[mid]]["tokens"][point["index"]]}
+
+    spans = []
+    for span in document.get("spans", []):
+        first, last = endpoint(span["start"]), endpoint(span["end"])
+        begin = (order[first["measure_id"]], first["at"])
+        finish = (order[last["measure_id"]], last["at"])
+        # A slur may run across the crop without either endpoint lying in it.
+        if any(begin < (i, end) and finish >= (i, start) for i, _, start, end in segments):
+            spans.append({"kind": span["kind"], "start": first, "end": last})
+
+    annotations = {"fifths": document["fifths"], "beats": document["beats"],
+                   "beat_type": document["beat_type"], "chords": chords, "spans": spans}
+    reason = None
+    if has_empty:
+        reason = "Transcribe the empty bar before using this mapping for training."
+    elif has_gap:
+        reason = "The melody reader needs one continuous passage per crop."
+    elif any(token not in TOKEN_ID for token in tokens):
+        reason = "This passage contains notes or durations outside the reader vocabulary."
+    # Only content that can affect this review participates in its signature.
+    # A title, editor line wrap, or a distant bar edit leaves it valid.
+    signature = hashlib.sha256(json.dumps(
+        [output_ranges, tokens, annotations, has_gap, has_empty], sort_keys=True
+    ).encode()).hexdigest()
+    return {"ranges": output_ranges, "tokens": tokens, "annotations": annotations,
+            "signature": signature, "training_eligible": reason is None, "training_reason": reason}
+
+
+def crop_training_reason(box, tokens):
+    """Check normalized image dimensions and alignment length before retaining a CTC sample."""
+    height = box[3] - box[1]
+    if height < MIN_STAFF_HEIGHT:
+        return "Select the full height of the staff."
+    columns = max(4, round((box[2] - box[0]) * HEIGHT / height))
+    if columns > MAX_STAFF_WIDTH:
+        return "The selected strip is too wide. Divide it into shorter passages."
+    if required_ctc_steps(tokens) > columns // HORIZONTAL_STRIDE:
+        return "The crop is too narrow for this many notes. Widen it or shorten the passage."
+    return None
