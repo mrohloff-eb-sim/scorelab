@@ -1,0 +1,26 @@
+{
+  "split": "test",
+  "staves": 80,
+  "reference_tokens": 508,
+  "token_edits": 8,
+  "symbol_error_rate": 0.015748031496062992,
+  "exact_staff_rate": 0.9125,
+  "by_source": {
+    "synthetic": {
+      "staves": 80,
+      "reference_tokens": 508,
+      "token_edits": 8,
+      "symbol_error_rate": 0.015748031496062992,
+      "exact_staff_rate": 0.9125
+    }
+  },
+  "seed": 17,
+  "generator_seed": 23,
+  "pieces": 400,
+  "variants": 2,
+  "training_epochs": 40,
+  "selected_epoch": 39,
+  "manifest_sha256": "c9348f423b967d27e3df26467653f1820f56fd0861ae69ef2b9ed156940b55fb",
+  "checkpoint_sha256": "475eedb141d997e8fe3c370b4580f65e0534ba8240cee4ceb1592b39220f45d8",
+  "example_group": "977663d2de7598fb4bd7"
+}

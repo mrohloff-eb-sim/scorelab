@@ -1,0 +1,470 @@
+/* Music glyph outlines from Noto Music, Copyright 2018 Google Inc.
+ * Original outlines and the embedded subset are licensed under the SIL Open Font
+ * License, Version 1.1. The license text for the outlines follows.
+ * PREAMBLE
+ * .
+ * The goals of the Open Font License (OFL) are to stimulate
+ * worldwide development of collaborative font projects,
+ * to support the font creation efforts
+ * of academic and linguistic communities,
+ * and to provide a free and open framework
+ * in which fonts may be shared and improved
+ * in partnership with others.
+ * 
+ * The OFL allows the licensed fonts to be used, studied,
+ * modified and redistributed freely
+ * as long as they are not sold by themselves.
+ * The fonts, including any derivative works,
+ * can be bundled, embedded,
+ * redistributed and/or sold with any software
+ * provided that any reserved names are not used
+ * by derivative works.
+ * The fonts and derivatives, however,
+ * cannot be released under any other type of license.
+ * The requirement for fonts to remain under this license
+ * does not apply to any document
+ * created using the fonts or their derivatives.
+ * 
+ * DEFINITIONS
+ * 
+ * "Font Software" refers to the set of files
+ * released by the Copyright Holder(s) under this license
+ * and clearly marked as such.
+ * This may include source files, build scripts and documentation.
+ * 
+ * "Reserved Font Name" refers to any names specified as such
+ * after the copyright statement(s).
+ * 
+ * "Original Version" refers to the collection
+ * of Font Software components
+ * as distributed by the Copyright Holder(s).
+ * 
+ * "Modified Version" refers to any derivative
+ * made by adding to, deleting, or substituting --
+ * in part or in whole --
+ * any of the components of the Original Version,
+ * by changing formats
+ * or by porting the Font Software to a new environment.
+ * 
+ * "Author" refers to any designer, engineer, programmer,
+ * technical writer or other person
+ * who contributed to the Font Software.
+ * 
+ * PERMISSION & CONDITIONS
+ * 
+ * Permission is hereby granted, free of charge,
+ * to any person obtaining a copy of the Font Software,
+ * to use, study, copy, merge, embed, modify, redistribute,
+ * and sell modified and unmodified copies of the Font Software,
+ * subject to the following conditions:
+ * 
+ * 1) Neither the Font Software nor any of its individual components,
+ * in Original or Modified Versions,
+ * may be sold by itself.
+ * 
+ * 2) Original or Modified Versions of the Font Software
+ * may be bundled, redistributed and/or sold with any software,
+ * provided that each copy contains the above copyright notice
+ * and this license.
+ * These can be included either as stand-alone text files,
+ * human-readable headers or in the appropriate
+ * machine-readable metadata fields within text or binary files
+ * as long as those fields can be easily viewed by the user.
+ * 
+ * 3) No Modified Version of the Font Software may use
+ * the Reserved Font Name(s)
+ * unless explicit written permission is granted
+ * by the corresponding Copyright Holder.
+ * This restriction only applies to the primary font name
+ * as presented to the users.
+ * 
+ * 4) The name(s) of the Copyright Holder(s)
+ * or the Author(s) of the Font Software
+ * shall not be used to promote,
+ * endorse or advertise any Modified Version,
+ * except to acknowledge the contribution(s)
+ * of the Copyright Holder(s) and the Author(s)
+ * or with their explicit written permission.
+ * 
+ * 5) The Font Software,
+ * modified or unmodified, in part or in whole,
+ * must be distributed entirely under this license,
+ * and must not be distributed under any other license.
+ * The requirement for fonts to remain under this license
+ * does not apply to any document
+ * created using the Font Software.
+ * 
+ * TERMINATION
+ * 
+ * This license becomes null and void
+ * if any of the above conditions are not met.
+ * 
+ * DISCLAIMER
+ * 
+ * THE FONT SOFTWARE IS PROVIDED "AS IS",
+ * WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO
+ * ANY WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+ * OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT.
+ * IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE
+ * FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * INCLUDING ANY GENERAL, SPECIAL, INDIRECT,
+ * INCIDENTAL, OR CONSEQUENTIAL DAMAGES,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF THE USE OR INABILITY TO USE
+ * THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
+ */
+
+// Engraved outlines are embedded so the notation works offline on any platform.
+const GLYPHS = {
+  clef: "M314 801Q300 854 291 906Q282 958 282 1012Q282 1059 288.5 1100.5Q295 1142 307 1177Q320 1217 341 1252.5Q362 1288 385.5 1311Q409 1334 427 1334Q451 1334 493 1249Q514 1206 524 1156Q534 1106 534 1049Q534 978 515 907.5Q496 837 459.5 775Q423 713 372 666L407 498Q422 500 432 501Q442 502 447 502Q508 502 556 467.5Q604 433 632.5 377Q661 321 661 254Q661 177 621.5 115.5Q582 54 503 25Q508 8 532 -117Q538 -147 541 -164.5Q544 -182 545 -195Q546 -208 546 -225Q546 -275 521.5 -314.5Q497 -354 455.5 -376Q414 -398 363 -398Q311 -398 271 -378.5Q231 -359 208 -324.5Q185 -290 185 -245Q185 -197 211.5 -165Q238 -133 287 -133Q329 -133 355.5 -163.5Q382 -194 382 -236Q382 -272 357 -299Q332 -326 292 -326H282Q308 -365 364 -365Q433 -365 472 -320Q511 -275 511 -205Q511 -188 507 -159.5Q503 -131 493 -91Q483 -51 477.5 -25Q472 1 470 12Q436 2 390 2Q304 2 222 52Q142 102 96 184Q50 266 50 361Q50 451 91 530Q132 609 192.5 675Q253 741 314 801ZM341 826Q364 838 390 870.5Q416 903 440 945Q464 987 479 1029.5Q494 1072 494 1106Q494 1142 483 1163Q472 1184 445 1184Q421 1184 398.5 1162Q376 1140 358.5 1103.5Q341 1067 331 1022Q321 977 321 930Q321 898 327.5 872Q334 846 341 826ZM398 379Q371 373 347 353.5Q323 334 308.5 306.5Q294 279 294 248Q294 223 307 196.5Q320 170 339 154Q352 142 365 136Q380 129 380 123Q380 120 370 117Q332 126 301.5 151Q271 176 253.5 211.5Q236 247 236 287Q236 330 253.5 370Q271 410 302.5 442Q334 474 374 490L345 641Q229 547 174.5 456.5Q120 366 120 277Q120 212 154 156Q188 100 247 65.5Q306 31 380 31Q400 31 420.5 35Q441 39 464 45ZM495 55Q593 97 593 227Q593 270 571 305.5Q549 341 512 362Q475 383 429 383Z",
+  quarterRest: "M147 878 307 683Q257 624 230 581Q203 538 203 494Q203 457 227 416.5Q251 376 303 314L287 292Q243 320 205 320Q177 320 163 301.5Q149 283 149 257Q149 225 162.5 196.5Q176 168 199 142L186 123Q117 173 84 214Q51 255 51 303Q51 346 78 366Q105 386 143 386Q173 386 221 363V365L67 570Q168 659 168 736Q168 797 104 878Z",
+  eighthRest: "M155 269 251 609Q230 590 203.5 582Q177 574 151 574Q108 574 79 597Q50 620 50 663Q50 691 70 710.5Q90 730 121 730Q150 730 168.5 711.5Q187 693 187 662Q187 640 177 623Q177 617 189 617Q244 617 294 703H312L191 269Z",
+  sixteenthRest: "M155 147 251 487Q230 468 203.5 460Q177 452 151 452Q108 452 79 475Q50 498 50 541Q50 569 69.5 588.5Q89 608 121 608Q150 608 168.5 589.5Q187 571 187 540Q187 518 177 501Q177 495 189 495Q230 495 267 541L319 731Q298 712 271.5 704Q245 696 219 696Q176 696 147 719Q118 742 118 785Q118 813 138 832.5Q158 852 189 852Q219 852 237 833Q255 814 255 784Q255 774 252 763.5Q249 753 245 745Q245 739 257 739Q312 739 362 825H380L191 147Z",
+  sharp: "M502 82 404 39V-135H357V20L196 -58V-233H149V-77L51 -124V-46L149 0V245L51 198V276L149 323V482H196V342L357 420V590H404V439L502 485V408L404 361V116L502 160ZM357 97V342L196 264V19Z",
+  flat: "M51 524H88V179Q117 220 148 243.5Q179 267 209 267Q250 267 273 242Q296 217 296 173Q296 115 263 70Q241 40 208 19Q175 -2 138.5 -13.5Q102 -25 69 -25H51ZM88 141V3Q115 3 153 25Q192 47 215.5 83Q239 119 239 162Q239 191 230.5 206.5Q222 222 199 222Q171 222 140.5 198Q110 174 88 141Z",
+  natural: "M306 -213H259V-59L51 -156V404H98V264L306 361ZM259 19V261L98 186V-57Z",
+  doubleSharp: "M224 0V45Q224 64 211.5 75Q199 86 181 86Q162 86 149 75Q136 64 136 47V0H50V86H105Q119 86 127.5 100Q136 114 136 131Q136 147 126.5 161.5Q117 176 111 176H50V262H136V209Q136 195 149 185.5Q162 176 181 176Q196 176 210 185Q224 194 224 207V262H310V176H259Q246 176 235 160.5Q224 145 224 131Q224 114 233.5 100Q243 86 259 86H310V0Z",
+  doubleFlat: "M218 107Q210 95 192.5 78Q175 61 147 39Q92 -4 50 -55V615H79V225Q125 262 163 262Q195 262 218 242V615H249V225Q286 262 333 262Q365 262 391 240.5Q417 219 417 178Q417 146 398 119Q379 92 347 65L278 6Q239 -28 218 -55ZM249 12Q289 54 316 95.5Q343 137 343 170Q343 198 330 210.5Q317 223 302 223Q286 223 270.5 211.5Q255 200 249 180ZM79 12 120 59Q149 92 161 117Q173 142 173 170Q173 221 132 221Q116 221 100.5 209.5Q85 198 79 180Z",
+  whole: "M50 135Q50 172 77 200Q104 228 150.5 244Q197 260 253 260Q310 260 358 244.5Q406 229 435 201Q464 173 464 135Q464 96 436 67.5Q408 39 361.5 23.5Q315 8 259 8Q203 8 155.5 23Q108 38 79 66.5Q50 95 50 135ZM280 28Q314 28 326.5 53Q339 78 339 112Q339 147 324.5 176Q310 205 286 222.5Q262 240 232 240Q198 240 186.5 215Q175 190 175 156Q175 122 189 93Q203 64 226.5 46Q250 28 280 28Z",
+  filled: "M159 -1Q111 -1 80.5 21.5Q50 44 50 90Q50 141 78.5 181.5Q107 222 153 245.5Q199 269 251 269Q295 269 321 245.5Q347 222 347 179Q347 130 321 89Q295 48 252.5 23.5Q210 -1 159 -1Z",
+  open: "M159 -1Q111 -1 80.5 21.5Q50 44 50 90Q50 141 78.5 181.5Q107 222 153 245.5Q199 269 251 269Q295 269 321 245.5Q347 222 347 179Q347 130 321 89Q295 48 252.5 23.5Q210 -1 159 -1ZM77 66Q77 56 84.5 48Q92 40 105 40Q140 40 192 69Q227 89 255.5 113.5Q284 138 301 162.5Q318 187 318 204Q318 215 312.5 222.5Q307 230 293 230Q274 230 247 218Q220 206 190.5 187Q161 168 135 145.5Q109 123 93 102Q77 81 77 66Z",
+};
+
+const NS = "http://www.w3.org/2000/svg";
+const INK = "var(--notation-ink, #253637)";
+const ACCENT = "var(--notation-accent, #127969)";
+const LETTERS = "CDEFGAB";
+const SHARPS = ["F5", "C5", "G5", "D5", "A4", "E5", "B4"];
+const FLATS = ["B4", "E5", "A4", "D5", "G4", "C5", "F4"];
+const BEATS = { w: 4, h: 2, q: 1, e: 0.5, s: 0.25 };
+const HEAD_BASELINE = 4 * 7 + 2; // The bottom staff line is written E4.
+const GLYPH_FOR_ACCIDENTAL = { "#": "sharp", "##": "doubleSharp", b: "flat", bb: "doubleFlat", "": "natural" };
+const REST_GLYPHS = { q: "quarterRest", e: "eighthRest", s: "sixteenthRest" };
+
+function shape(parent, tag, attributes = {}) {
+  const node = document.createElementNS(NS, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  parent.appendChild(node);
+  return node;
+}
+
+function line(parent, x1, y1, x2, y2, stroke = INK, width = 1) {
+  return shape(parent, "line", { x1, y1, x2, y2, stroke, "stroke-width": width });
+}
+
+function glyph(parent, name, x, y, scale = 0.04, fill = INK) {
+  // The font paths have upward Y coordinates; SVG has downward Y coordinates.
+  return shape(parent, "path", { d: GLYPHS[name], fill, transform: `translate(${x} ${y}) scale(${scale} ${-scale})` });
+}
+
+function parseToken(token) {
+  const parts = /^(([A-G])([#b]{0,2})([0-9])|R):([whqes])$/.exec(token);
+  if (!parts) return null;
+  const [, pitch, letter, accidental, octave, duration] = parts;
+  return { pitch, letter, accidental, octave, duration, step: letter ? Number(octave) * 7 + LETTERS.indexOf(letter) : null };
+}
+
+function noteY(baseline, step) {
+  return baseline - (step - HEAD_BASELINE) * 5;
+}
+
+function signatureAccidentals(fifths) {
+  const letters = fifths >= 0 ? SHARPS : FLATS;
+  return Object.fromEntries(letters.slice(0, Math.abs(fifths)).map(pitch => [pitch[0], fifths >= 0 ? "#" : "b"]));
+}
+
+function measureLayout(measure, fifths) {
+  const localAccidentals = {};
+  const key = signatureAccidentals(fifths);
+  let cursor = 12;
+  let upper = -54;
+  let lower = 15;
+  const entries = [];
+  for (const [index, raw] of measure.tokens.entries()) {
+    const token = parseToken(raw);
+    if (!token) continue;
+    const scopedPitch = token.letter + token.octave;
+    const lastAccidental = localAccidentals[scopedPitch] ?? key[token.letter] ?? "";
+    const showAccidental = token.letter && token.accidental !== lastAccidental;
+    const space = (showAccidental ? 12 : 0) + 10;
+    const y = token.step === null ? -20 : noteY(0, token.step);
+    entries.push({ ...token, index, center: cursor + space, y, showAccidental });
+    if (token.letter) localAccidentals[scopedPitch] = token.accidental;
+    // Leave room for short stems on ledger lines without pushing ordinary systems apart.
+    upper = Math.min(upper, y - (y > -20 ? 35 : 8));
+    lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
+    cursor += space + 13 + Math.min(20, BEATS[token.duration] * 4);
+  }
+  return { id: measure.id, entries, width: Math.max(108, cursor + 11), upper, lower };
+}
+
+function ledgerLines(parent, x, baseline, step, color = INK) {
+  const delta = step - HEAD_BASELINE;
+  if (delta < -1) {
+    for (let d = -2; d >= delta; d -= 2) line(parent, x - 9, baseline - d * 5, x + 9, baseline - d * 5, color);
+  } else if (delta > 9) {
+    for (let d = 10; d <= delta; d += 2) line(parent, x - 9, baseline - d * 5, x + 9, baseline - d * 5, color);
+  }
+}
+
+function accidentalGlyph(parent, accidental, x, y, color = INK) {
+  const name = GLYPH_FOR_ACCIDENTAL[accidental];
+  const scale = accidental === "#" ? 0.028 : 0.037;
+  const offsetY = accidental === "#" ? 5 : accidental === "##" || accidental === "bb" ? 5 : 3.5;
+  glyph(parent, name, x, y + offsetY, scale, color);
+}
+
+function drawHead(parent, x, y, duration, color) {
+  const whole = duration === "w";
+  const name = whole ? "whole" : duration === "h" ? "open" : "filled";
+  glyph(parent, name, x - (whole ? 10.3 : 7.9), y + 5.35, 0.04, color);
+}
+
+function drawFlag(parent, x, y, up, count, color) {
+  for (let i = 0; i < count; i++) {
+    const offset = (up ? 1 : -1) * i * 6;
+    const flag = up ? "M0 0 Q1 5 6 9 Q14 16 6 25 Q10 15 3 12 L0 10 Z" : "M0 0 Q1 -5 7 -10 Q13 -16 7 -24 Q9 -17 3 -12 L0 -10 Z";
+    shape(parent, "path", { d: flag, fill: color, transform: `translate(${x} ${y + offset})` });
+  }
+}
+
+function drawNote(parent, entry, measure, selected) {
+  const { x, y, step, duration, index } = entry;
+  const isRest = step === null;
+  const color = selected ? ACCENT : INK;
+  const group = shape(parent, "g", {
+    "data-measure-id": measure.id, "data-note-index": index,
+    "aria-label": `${entry.pitch} ${({ w: "whole", h: "half", q: "quarter", e: "eighth", s: "sixteenth" })[duration]}`,
+    style: `cursor:${isRest ? "pointer" : "ns-resize"};touch-action:${isRest ? "auto" : "none"}`,
+  });
+  const title = shape(group, "title");
+  title.textContent = isRest ? "Rest" : `${entry.pitch} · drag to change pitch`;
+  if (selected) shape(group, "rect", { x: x - 11.5, y: y - 10, width: 23, height: 20, rx: 5, fill: ACCENT, opacity: 0.12 });
+  if (isRest) {
+    if (duration === "w" || duration === "h") {
+      const restY = measure.baseline - (duration === "w" ? 30 : 24);
+      shape(group, "rect", { x: x - 7, y: restY, width: 14, height: 4, fill: color });
+    } else {
+      glyph(group, REST_GLYPHS[duration], x - 7.5, measure.baseline - 1, 0.038, color);
+    }
+  } else {
+    ledgerLines(group, x, measure.baseline, step);
+    if (entry.showAccidental) accidentalGlyph(group, entry.accidental, x - (entry.accidental === "bb" ? 24 : 21), y, color);
+    drawHead(group, x, y, duration, color);
+    if (duration !== "w") {
+      const up = y > measure.baseline - 20;
+      const stemX = x + (up ? 5.55 : -5.55);
+      const stemEnd = up ? Math.min(y - 32, measure.baseline - 20) : Math.max(y + 32, measure.baseline - 20);
+      line(group, stemX, y + (up ? -1 : 1), stemX, stemEnd, color, 1.4);
+      if (duration === "e" || duration === "s") drawFlag(group, stemX, stemEnd, up, duration === "s" ? 2 : 1, color);
+    }
+  }
+  // Transparent hit area catches narrow stems and sits below the next note's target.
+  shape(group, "rect", { x: x - 13, y: Math.min(y - 11, measure.baseline - 42), width: 26, height: Math.max(y + 12, measure.baseline + 6) - Math.min(y - 11, measure.baseline - 42), fill: "none", "pointer-events": "all" });
+}
+
+function drawHeader(parent, x, baseline, score, first) {
+  glyph(parent, "clef", x - 2, baseline, 0.04);
+  const fifths = score.fifths || 0;
+  const keyPitches = (fifths >= 0 ? SHARPS : FLATS).slice(0, Math.abs(fifths));
+  let pos = x + 32;
+  for (const pitch of keyPitches) {
+    const step = LETTERS.indexOf(pitch[0]) + Number(pitch[1]) * 7;
+    accidentalGlyph(parent, fifths > 0 ? "#" : "b", pos, noteY(baseline, step));
+    pos += fifths > 0 ? 11 : 10;
+  }
+  if (first) {
+    const meterWidth = headerWidth(score, first) - (pos - x);
+    for (const [value, y] of [[score.beats, baseline - 22], [score.beat_type, baseline - 2]]) {
+      const text = shape(parent, "text", { x: pos + meterWidth / 2 - 2, y, "text-anchor": "middle", "font-family": "Georgia, serif", "font-weight": "bold", "font-size": 25, fill: INK });
+      text.textContent = value;
+    }
+  }
+}
+
+function headerWidth(score, first) {
+  return 36 + Math.abs(score.fifths || 0) * 11 + (first ? (score.beats > 9 || score.beat_type > 9 ? 37 : 27) : 0);
+}
+
+/** Compact monophonic staff with native SVG hit targets and data-level editing callbacks. */
+export class StaffEditor {
+  constructor(svg, { select, repitch }) {
+    this.svg = svg;
+    this.select = select;
+    this.repitch = repitch;
+    this.width = 0;
+    this.layout = [];
+    this.drag = null;
+    svg.setAttribute("role", "group");
+    svg.setAttribute("aria-label", "Editable treble staff");
+    svg.setAttribute("tabindex", "0");
+    // Reserve pointer input over the staff for editing; the surrounding paper still scrolls.
+    svg.style.touchAction = "pan-x pan-y";
+    svg.addEventListener("pointerdown", event => this.pointerDown(event));
+    svg.addEventListener("pointermove", event => this.pointerMove(event));
+    svg.addEventListener("pointerup", event => this.pointerUp(event));
+    svg.addEventListener("pointercancel", () => this.cancelDrag());
+    svg.addEventListener("lostpointercapture", () => this.cancelDrag());
+    // Reflow whole measures on resize, leaving very dense measures horizontally scrollable.
+    this.observer = new ResizeObserver(() => {
+      if (this.score && this.availableWidth() !== this.width) this.render(this.score, this.selection);
+    });
+    this.observer.observe(svg.parentElement);
+  }
+
+  availableWidth() {
+    // In a padded paper container clientWidth includes padding; the SVG uses its content box.
+    const host = this.svg.parentElement;
+    const style = getComputedStyle(host);
+    const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    return Math.max(230, Math.round(host.clientWidth - padding));
+  }
+
+  render(score, selection = {}) {
+    this.score = score;
+    this.selection = selection || {};
+    this.width = this.availableWidth();
+    const margin = 12;
+    const layouts = score.measures.map(measure => measureLayout(measure, score.fifths || 0));
+    const naturalWidth = Math.max(this.width, ...layouts.map((measure, i) => measure.width + 2 * margin + headerWidth(score, i === 0)));
+    const systemWidth = naturalWidth - 2 * margin;
+    const systems = [];
+    let used = 0;
+    let current = [];
+    for (const measure of layouts) {
+      if (current.length && used + measure.width + headerWidth(score, systems.length === 0) > systemWidth) {
+        systems.push(current);
+        used = 0;
+        current = [];
+      }
+      current.push(measure);
+      used += measure.width;
+    }
+    if (current.length) systems.push(current);
+    this.svg.replaceChildren();
+    this.layout = [];
+    let top = 7;
+    systems.forEach((system, rowIndex) => {
+      const first = rowIndex === 0;
+      const header = headerWidth(score, first);
+      const high = Math.min(-55, ...system.map(measure => measure.upper));
+      const low = Math.max(18, ...system.map(measure => measure.lower));
+      const baseline = top - high + 14;
+      const bottom = baseline + low;
+      let x = margin + header;
+      const total = system.reduce((sum, measure) => sum + measure.width, 0);
+      const scale = (systemWidth - header) / total;
+      const row = shape(this.svg, "g", { "data-system": rowIndex + 1 });
+      for (let n = 0; n < 5; n++) line(row, margin, baseline - 10 * n, naturalWidth - margin, baseline - 10 * n, "#64716e", 0.85);
+      drawHeader(row, margin + 2, baseline, score, first);
+      system.forEach(measure => {
+        const w = measure.width * scale;
+        const chosen = this.selection.measureId === measure.id;
+        const m = shape(row, "g", { "data-measure-id": measure.id, style: "cursor:pointer" });
+        shape(m, "rect", { x, y: top, width: w, height: bottom - top, fill: chosen && this.selection.index < 0 ? ACCENT : "none", "pointer-events": "all", opacity: chosen && this.selection.index < 0 ? 0.075 : 1 });
+        const label = shape(m, "text", { x: x + 4, y: top + 10, fill: chosen ? ACCENT : "#78847f", "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
+        label.textContent = String(this.layout.length + 1);
+        const positioned = { ...measure, x, right: x + w, baseline, top, bottom, entries: [] };
+        for (const entry of measure.entries) {
+          const note = { ...entry, x: x + entry.center * scale, y: baseline + entry.y };
+          positioned.entries.push(note);
+          drawNote(m, note, positioned, chosen && this.selection.index === entry.index);
+        }
+        const last = this.layout.length === layouts.length - 1;
+        if (last) line(m, x + w - 4.5, baseline - 40, x + w - 4.5, baseline);
+        line(m, x + w, baseline - 40, x + w, baseline, INK, last ? 3 : 1.1);
+        this.layout.push(positioned);
+        x += w;
+      });
+      top = bottom + 17;
+    });
+    const h = Math.ceil(top);
+    this.svg.setAttribute("viewBox", `0 0 ${naturalWidth} ${h}`);
+    this.svg.style.width = "100%";
+    this.svg.style.minWidth = naturalWidth > this.width ? `${naturalWidth}px` : "0";
+    this.svg.style.height = `${h}px`;
+  }
+
+  point(clientX, clientY) {
+    const ctm = this.svg.getScreenCTM();
+    if (!ctm) return null;
+    return new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+  }
+
+  pitchAt(y, measure, index) {
+    const rawStep = HEAD_BASELINE + Math.round((measure.baseline - y) / 5);
+    const step = Math.max(0, Math.min(69, rawStep));
+    const letter = LETTERS[step % 7];
+    const octave = Math.floor(step / 7);
+    let accidental = signatureAccidentals(this.score.fifths || 0)[letter] || "";
+    for (const event of measure.entries) {
+      if (event.index >= index) break;
+      if (event.step === step) accidental = event.accidental;
+    }
+    return `${letter}${accidental}${octave}`;
+  }
+
+  hitTest(clientX, clientY) {
+    const point = this.point(clientX, clientY);
+    if (!point) return null;
+    const measure = this.layout.find(m => point.x >= m.x && point.x <= m.right && point.y >= m.top && point.y <= m.bottom);
+    if (!measure) return null;
+    const entry = measure.entries.find(note => Math.abs(note.x - point.x) <= 13 && point.y >= Math.min(note.y - 11, measure.baseline - 42) && point.y <= Math.max(note.y + 12, measure.baseline + 6));
+    const next = measure.entries.find(note => note.x > point.x);
+    const insertIndex = next ? next.index : measure.entries.length;
+    return { measureId: measure.id, index: entry?.index ?? -1, insertIndex, pitch: this.pitchAt(point.y, measure, insertIndex) };
+  }
+
+  pointerDown(event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const hit = this.hitTest(event.clientX, event.clientY);
+    if (!hit) return;
+    const measure = this.layout.find(m => m.id === hit.measureId);
+    const entry = measure.entries.find(note => note.index === hit.index);
+    this.svg.focus({ preventScroll: true });
+    if (entry && entry.step !== null) {
+      this.drag = { measure, entry, pointerId: event.pointerId, startY: event.clientY, pitch: entry.pitch };
+      this.svg.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+    this.select(hit.measureId, hit.index);
+  }
+
+  pointerMove(event) {
+    const drag = this.drag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
+    const start = this.point(event.clientX, drag.startY);
+    const current = this.point(event.clientX, event.clientY);
+    if (!start || !current) return;
+    drag.moved = true;
+    const relativeY = drag.entry.y + current.y - start.y;
+    const target = this.pitchAt(relativeY, drag.measure, drag.entry.index);
+    const step = parseToken(target + ":q").step;
+    drag.pitch = step === drag.entry.step ? drag.entry.pitch : target;
+    drag.ghost?.remove();
+    drag.ghost = shape(this.svg, "g", { "pointer-events": "none" });
+    const y = noteY(drag.measure.baseline, step);
+    ledgerLines(drag.ghost, drag.entry.x, drag.measure.baseline, step, ACCENT);
+    drawHead(drag.ghost, drag.entry.x, y, drag.entry.duration, ACCENT);
+    const text = shape(drag.ghost, "text", { x: drag.entry.x + 11, y: y - 8, fill: ACCENT, "font-size": 11, "font-weight": "bold", "font-family": "system-ui,sans-serif" });
+    text.textContent = drag.pitch;
+  }
+
+  pointerUp(event) {
+    const drag = this.drag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    this.cancelDrag();
+    if (drag.moved && drag.pitch !== drag.entry.pitch) this.repitch(drag.measure.id, drag.entry.index, drag.pitch);
+  }
+
+  cancelDrag() {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag) return;
+    drag.ghost?.remove();
+    if (this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
+  }
+}

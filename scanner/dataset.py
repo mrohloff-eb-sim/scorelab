@@ -1,0 +1,109 @@
+"""Training labels, image normalization, and validation of staff-crop manifests."""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageOps
+
+
+HEIGHT = 64
+# Spelling matters for score editing. The vocabulary distinguishes F# from Gb.
+PITCHES = [
+    f"{pitch}{octave}"
+    for octave in (4, 5)
+    for pitch in ("C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb",
+                  "G", "G#", "Ab", "A", "A#", "Bb", "B")
+]
+DURATIONS = ("e", "q", "h")
+VOCAB = ["<blank>", "|"] + [
+    f"{pitch}:{duration}" for pitch in [*PITCHES, "R"] for duration in DURATIONS
+]
+TOKEN_ID = {token: index for index, token in enumerate(VOCAB)}
+
+
+@dataclass(frozen=True)
+class StaffExample:
+    image: Path
+    tokens: tuple[str, ...]
+    group: str
+    split: str
+    source: str
+
+
+def read_manifest(path: Path) -> list[StaffExample]:
+    """Reject ambiguous targets and train/evaluation leakage before any training."""
+    examples = []
+    groups = {}
+    image_splits = {}
+    for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+            tokens, group, split = row["tokens"], row["group"], row["split"]
+            if split not in ("train", "val", "test"):
+                raise ValueError(f"unknown split {split!r}")
+            if not isinstance(group, str) or not group.strip():
+                raise ValueError("group must identify the original work")
+            if not isinstance(tokens, list) or not tokens:
+                raise ValueError("tokens must be a nonempty list")
+            for token in tokens:
+                if token not in TOKEN_ID or token == "<blank>":
+                    raise ValueError(f"unsupported target token {token!r}")
+            image = (path.parent / row["image"]).resolve()
+            if not image.is_file():
+                raise ValueError(f"missing image {image}")
+            if groups.setdefault(group, split) != split:
+                raise ValueError(f"group {group!r} occurs in multiple splits")
+            if image_splits.setdefault(image, split) != split:
+                raise ValueError(f"image {image} occurs in multiple splits")
+            source = row.get("source", "")
+            if not isinstance(source, str):
+                raise ValueError("source must be a capture or dataset name")
+            examples.append(StaffExample(image, tuple(tokens), group, split, source))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"{path}:{line_number}: {exc}") from exc
+    return examples
+
+
+def normalize_staff(image: Image.Image) -> np.ndarray:
+    """Resize one horizontal staff at fixed height. Ink is 1 and paper/padding is 0."""
+    image = ImageOps.exif_transpose(image)
+    if image.height < 4:
+        raise ValueError("Select the full height of a five-line staff")
+    width = max(4, round(image.width * HEIGHT / image.height))
+    # A thin accidental crop can expand to millions of columns at fixed height.
+    if width > 4096:
+        raise ValueError("Select the full staff height or divide the passage at a barline")
+    image = image.convert("RGBA")
+    white = Image.new("RGBA", image.size, "white")
+    white.alpha_composite(image)
+    gray = white.convert("L").resize((width, HEIGHT), Image.Resampling.BILINEAR)
+    return 1.0 - np.asarray(gray, dtype=np.float32) / 255.0
+
+
+def required_ctc_steps(target: list[int]) -> int:
+    # Equal adjacent target labels need an intervening blank on the CTC path.
+    return len(target) + sum(left == right for left, right in zip(target, target[1:]))
+
+
+def collapse_ctc(path: list[int]) -> list[str]:
+    """Collapse adjacent repeated symbols, then discard blanks."""
+    return [
+        VOCAB[token] for index, token in enumerate(path)
+        if token and (index == 0 or token != path[index - 1])
+    ]
+
+
+def edit_distance(actual, expected) -> int:
+    """Unit-cost insertions, deletions, and substitutions over event tokens."""
+    prev = list(range(len(expected) + 1))
+    for i, actual_token in enumerate(actual, 1):
+        current = [i]
+        for j, expected_token in enumerate(expected, 1):
+            current.append(min(current[-1] + 1, prev[j] + 1,
+                               prev[j - 1] + (actual_token != expected_token)))
+        prev = current
+    return prev[-1]

@@ -1,0 +1,8 @@
+# Per-machine environments and local scores are never source files.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+runs/
+.DS_Store

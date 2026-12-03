@@ -1,0 +1,391 @@
+"""Editable, single-voice treble notation and its MusicXML interchange format.
+
+The score keeps the title, ordered bars, pitches, rests, durations and a single
+key/time signature. Import regenerates print layout, bar labels, beaming and
+courtesy accidentals. Credits, composer, part labels and instrument sound are
+descriptive metadata outside the model. Unsupported musical markings raise an
+error so a scan can be reviewed or entered manually without losing information.
+"""
+
+from base64 import b64decode, urlsafe_b64encode
+from binascii import Error as Base64Error
+from fractions import Fraction
+import re
+from xml.etree import ElementTree as ET
+from xml.parsers import expat
+
+
+LETTERS = "CDEFGAB"
+NATURAL = (0, 2, 4, 5, 7, 9, 11)
+ALTER = {"bb": -2, "b": -1, "": 0, "#": 1, "##": 2}
+SPELLING = {value: key for key, value in ALTER.items()}
+DURATIONS = {"w": 16, "h": 8, "q": 4, "e": 2, "s": 1}  # sixteenths per event
+TYPE = {"w": "whole", "h": "half", "q": "quarter", "e": "eighth", "s": "16th"}
+BY_LENGTH = {length: symbol for symbol, length in DURATIONS.items()}
+ACCIDENTALS = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}
+TOKEN = re.compile(r"(?:([A-G])(bb|##|b|#)?([0-9])|R):([whqes])")
+ID_PREFIX = "scorelab-m-"
+MAX_XML_BYTES = 8 * 1024 * 1024
+
+
+def _integer(value, name):
+    """JSON booleans are distinct from numeric music settings."""
+    if type(value) is not int:
+        raise ValueError(f"{name} must be a whole number.")
+    return value
+
+
+def _token(value):
+    match = TOKEN.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        raise ValueError(f"Invalid event {value!r}. Use a pitch such as C#4:q or a rest such as R:h.")
+    return match.groups()
+
+
+def validate_score(score) -> dict:
+    """Check all events, preserve measure IDs, and return a detached score."""
+    fields = {"title", "fifths", "beats", "beat_type", "measures"}
+    if not isinstance(score, dict) or set(score) != fields:
+        raise ValueError("A score needs title, fifths, beats, beat_type and measures.")
+    title = score["title"]
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("The score needs a title.")
+    if any(not (ch in "\t\n\r" or 32 <= ord(ch) <= 0xD7FF or
+                0xE000 <= ord(ch) <= 0xFFFD or 0x10000 <= ord(ch) <= 0x10FFFF) for ch in title):
+        raise ValueError("The title contains characters that cannot be saved in MusicXML.")
+    fifths = _integer(score["fifths"], "Key signature")
+    beats = _integer(score["beats"], "Beat count")
+    beat_type = _integer(score["beat_type"], "Beat unit")
+    if not -7 <= fifths <= 7:
+        raise ValueError("The key signature must be between seven flats and seven sharps.")
+    if not 1 <= beats <= 32 or beat_type not in (1, 2, 4, 8, 16):
+        raise ValueError("Use 1 to 32 beats and a beat unit of 1, 2, 4, 8 or 16.")
+    if not isinstance(score["measures"], list) or not score["measures"]:
+        raise ValueError("A score needs at least one measure.")
+
+    capacity = beats * 16 // beat_type
+    measures = []
+    ids = set()
+    for number, bar in enumerate(score["measures"], 1):
+        if not isinstance(bar, dict) or set(bar) != {"id", "tokens"}:
+            raise ValueError(f"Measure {number} needs an id and tokens.")
+        bar_id = bar["id"]
+        if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
+            raise ValueError(f"Measure {number} needs a unique, nonempty string id.")
+        try:
+            bar_id.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError(f"Measure {number} has an invalid id.") from exc
+        ids.add(bar_id)
+        if not isinstance(bar["tokens"], list):
+            raise ValueError(f"Measure {number} needs a list of events.")
+        total = sum(DURATIONS[_token(event)[3]] for event in bar["tokens"])
+        if total > capacity:
+            raise ValueError(f"Measure {number} is too long for {beats}/{beat_type}.")
+        measures.append({"id": bar_id, "tokens": list(bar["tokens"])})
+    return {"title": title, "fifths": fifths, "beats": beats, "beat_type": beat_type, "measures": measures}
+
+
+def from_tokens(tokens: list[str], title: str) -> dict:
+    """Respect explicit barlines, or divide an unbarred melody into 4/4 bars."""
+    if not isinstance(tokens, list):
+        raise ValueError("Recognition must supply a list of event tokens.")
+    bars = []
+    current = []
+    used = 0
+    explicit = "|" in tokens
+    for i, event in enumerate(tokens):
+        if explicit and event == "|":
+            # A leading/trailing stroke marks the score edge. Internal pairs
+            # preserve an empty measure that a reviewer can fill in later.
+            if i:
+                bars.append(current)
+            current = []
+            used = 0
+            continue
+        length = DURATIONS[_token(event)[3]]
+        if not explicit and used == 16:
+            bars.append(current)
+            current = []
+            used = 0
+        used += length
+        if used > 16:
+            raise ValueError(f"Measure {len(bars) + 1} exceeds 4/4. Review the durations or barlines.")
+        current.append(event)
+    if current or not bars:
+        bars.append(current)
+    measures = [{"id": f"m{i}", "tokens": bar} for i, bar in enumerate(bars, 1)]
+    return validate_score({"title": title, "fifths": 0, "beats": 4, "beat_type": 4, "measures": measures})
+
+
+def transpose(score, steps: int, semitones: int) -> dict:
+    """Move by a spelled interval; a major second is (1 staff step, 2 semitones)."""
+    result = validate_score(score)
+    _integer(steps, "Diatonic steps")
+    _integer(semitones, "Semitones")
+    # Moving one perfect fifth adds one sharp. The formula cancels octaves.
+    new_key = result["fifths"] + 7 * semitones - 12 * steps
+    if not -7 <= new_key <= 7:
+        raise ValueError("This spelling needs more than seven key-signature accidentals. Choose another interval spelling.")
+    result["fifths"] = new_key
+    for bar in result["measures"]:
+        for index, event in enumerate(bar["tokens"]):
+            letter, accidental, octave_text, duration = _token(event)
+            if letter is None:  # Rests carry no pitch.
+                continue
+            octave = int(octave_text)
+            old_step = LETTERS.index(letter)
+            new_octave, new_step = divmod(7 * octave + old_step + steps, 7)
+            sounding = octave * 12 + NATURAL[old_step] + ALTER[accidental or ""] + semitones
+            new_alter = sounding - (new_octave * 12 + NATURAL[new_step])
+            if not 0 <= new_octave <= 9 or new_alter not in SPELLING:
+                raise ValueError(f"Transposing {event} exceeds the supported octave or double-accidental range.")
+            bar["tokens"][index] = f"{LETTERS[new_step]}{SPELLING[new_alter]}{new_octave}:{duration}"
+    return result
+
+
+def _child(parent, name, value):
+    ET.SubElement(parent, name).text = str(value)
+
+
+def _key_alters(fifths):
+    order = "FCGDAEB" if fifths >= 0 else "BEADGCF"
+    return {letter: 1 if fifths > 0 else -1 for letter in order[:abs(fifths)]}
+
+
+def export_xml(score) -> str:
+    """Write schema-ordered MusicXML, including accidentals needed for reading."""
+    score = validate_score(score)
+    root = ET.Element("score-partwise", {"version": "4.0"})
+    _child(ET.SubElement(root, "work"), "work-title", score["title"])
+    part_list = ET.SubElement(root, "part-list")
+    _child(ET.SubElement(part_list, "score-part", {"id": "P1"}), "part-name", "Music")
+    part = ET.SubElement(root, "part", {"id": "P1"})
+    key_alters = _key_alters(score["fifths"])
+    for number, bar in enumerate(score["measures"], 1):
+        # Encode user IDs as XML-safe IDs and recover them when reimporting.
+        encoded = urlsafe_b64encode(bar["id"].encode()).decode().rstrip("=")
+        attrs = {"number": str(number), "id": ID_PREFIX + encoded}
+        if sum(DURATIONS[_token(t)[3]] for t in bar["tokens"]) < score["beats"] * 16 // score["beat_type"]:
+            attrs["implicit"] = "yes"
+        measure = ET.SubElement(part, "measure", attrs)
+        if number == 1:
+            attributes = ET.SubElement(measure, "attributes")
+            _child(attributes, "divisions", 4)
+            _child(ET.SubElement(attributes, "key"), "fifths", score["fifths"])
+            time = ET.SubElement(attributes, "time")
+            _child(time, "beats", score["beats"])
+            _child(time, "beat-type", score["beat_type"])
+            clef = ET.SubElement(attributes, "clef")
+            _child(clef, "sign", "G")
+            _child(clef, "line", 2)
+        previous = {}
+        for event in bar["tokens"]:
+            letter, accidental, octave, duration = _token(event)
+            note = ET.SubElement(measure, "note")
+            display = None
+            if letter is None:
+                ET.SubElement(note, "rest")
+            else:
+                pitch = ET.SubElement(note, "pitch")
+                _child(pitch, "step", letter)
+                alter = ALTER[accidental or ""]
+                if alter:
+                    _child(pitch, "alter", alter)
+                _child(pitch, "octave", octave)
+                # Overrides apply to one letter and octave until the barline.
+                if previous.get((letter, octave), key_alters.get(letter, 0)) != alter:
+                    display = ACCIDENTALS[alter]
+                previous[letter, octave] = alter
+            _child(note, "duration", DURATIONS[duration])
+            _child(note, "type", TYPE[duration])
+            if display is not None:
+                _child(note, "accidental", display)
+    ET.indent(root)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode()
+
+
+def _parse_xml(data):
+    """Parse common external MusicXML DOCTYPEs offline and reject internal DTDs."""
+    if not isinstance(data, bytes) or len(data) > MAX_XML_BYTES:
+        raise ValueError("Provide an uncompressed MusicXML file of up to 8 MiB.")
+    if data.startswith(b"PK"):
+        raise ValueError("Please export uncompressed MusicXML (.musicxml or .xml).")
+    builder = ET.TreeBuilder()
+    parser = expat.ParserCreate()
+    depth = 0
+    count = 0
+
+    def start(name, attrs):
+        nonlocal depth, count
+        depth += 1
+        count += 1
+        if depth > 64 or count > 200_000:
+            raise ValueError("This MusicXML document is too large or deeply nested.")
+        builder.start(name, attrs)
+
+    def end(name):
+        nonlocal depth
+        builder.end(name)
+        depth -= 1
+
+    def doctype(_name, _system_id, _public_id, has_subset):
+        if has_subset:
+            raise ValueError("MusicXML files containing internal DTDs are unsupported.")
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = builder.data
+    # Expat does not fetch external subsets. Decline any external entity use.
+    parser.ExternalEntityRefHandler = lambda *_args: 0
+    try:
+        parser.Parse(data, True)
+        return builder.close()
+    except (expat.ExpatError, LookupError) as exc:
+        raise ValueError(f"Malformed MusicXML: {exc}") from exc
+
+
+def _allowed(node, names):
+    for child in node:
+        if child.tag not in names:
+            raise ValueError(f"Unsupported MusicXML <{child.tag}> in <{node.tag}>.")
+
+
+def _one(node, name, required=True):
+    matches = node.findall(name)
+    if len(matches) > 1 or (required and not matches):
+        raise ValueError(f"Expected one <{name}> in <{node.tag}>.")
+    return matches[0] if matches else None
+
+
+def _text(node, name, required=True):
+    child = _one(node, name, required)
+    return (child.text or "").strip() if child is not None else None
+
+
+def _num(value, name):
+    # Accept integral XML decimals (e.g. 1.00). The only numbers in this
+    # notation profile are small counts, octaves, alterations and durations.
+    if not isinstance(value, str) or not re.fullmatch(r"[+-]?[0-9]{1,12}(?:\.0{1,12})?", value):
+        raise ValueError(f"Expected a whole number for {name}.")
+    return int(value.partition(".")[0])
+
+
+def _read_attrs(node, state, initial):
+    _allowed(node, {"divisions", "key", "time", "staves", "clef"})
+    if _text(node, "staves", False) not in (None, "1"):
+        raise ValueError("Only one staff is supported.")
+    divisions = _text(node, "divisions", False)
+    if divisions is not None:
+        state["divisions"] = _num(divisions, "divisions")
+        if state["divisions"] <= 0:
+            raise ValueError("MusicXML divisions must be positive.")
+    clef = _one(node, "clef", False)
+    if clef is not None:
+        _allowed(clef, {"sign", "line", "clef-octave-change"})
+        if (_text(clef, "sign"), _text(clef, "line", False), _text(clef, "clef-octave-change", False)) not in (
+            ("G", "2", None), ("G", None, None), ("G", "2", "0")
+        ):
+            raise ValueError("Only an unshifted treble clef is supported.")
+    key = _one(node, "key", False)
+    if key is not None:
+        _allowed(key, {"fifths", "mode"})
+        if _text(key, "mode", False) not in (None, "major"):
+            raise ValueError("Explicit non-major key modes are unsupported in the editable format.")
+        fifths = _num(_text(key, "fifths"), "fifths")
+        if not initial and fifths != state["fifths"]:
+            raise ValueError("Mid-score key signature changes are unsupported.")
+        state["fifths"] = fifths
+    time = _one(node, "time", False)
+    if time is not None:
+        _allowed(time, {"beats", "beat-type"})
+        meter = (_num(_text(time, "beats"), "beats"), _num(_text(time, "beat-type"), "beat type"))
+        if not initial and meter != (state["beats"], state["beat_type"]):
+            raise ValueError("Mid-score time signature changes are unsupported.")
+        state["beats"], state["beat_type"] = meter
+
+
+def _read_note(note, state):
+    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "accidental", "stem", "staff", "beam"})
+    if note.get("print-object") == "no" or any(name in note.attrib for name in ("attack", "release", "dynamics", "end-dynamics", "pizzicato")):
+        raise ValueError("Hidden events and note playback overrides are unsupported.")
+    if _text(note, "staff", False) not in (None, "1"):
+        raise ValueError("Only one staff is supported.")
+    voice = _text(note, "voice", False) or "1"
+    if state["voice"] is not None and voice != state["voice"]:
+        raise ValueError("Only one musical voice is supported.")
+    state["voice"] = voice
+    if state["divisions"] is None:
+        raise ValueError("MusicXML must specify divisions before its first note.")
+    units = Fraction(_num(_text(note, "duration"), "duration") * 4, state["divisions"])
+    duration = BY_LENGTH.get(units)
+    if duration is None or _text(note, "type", False) not in (None, TYPE[duration]):
+        raise ValueError("Use plain whole, half, quarter, eighth or sixteenth durations.")
+    pitch = _one(note, "pitch", False)
+    rest = _one(note, "rest", False)
+    if (pitch is None) == (rest is None):
+        raise ValueError("An event must have one pitch or one rest.")
+    if rest is not None:
+        _allowed(rest, {"display-step", "display-octave"})
+        return f"R:{duration}"
+    _allowed(pitch, {"step", "alter", "octave"})
+    step = _text(pitch, "step")
+    octave = _num(_text(pitch, "octave"), "octave")
+    alter = _num(_text(pitch, "alter", False) or "0", "alter")
+    if step not in tuple(LETTERS) or not 0 <= octave <= 9 or alter not in SPELLING:
+        raise ValueError("Only pitches in octaves 0–9 with up to double accidentals are supported.")
+    glyph = _text(note, "accidental", False)
+    accepted = {None, ACCIDENTALS[alter]}
+    if alter == 2:
+        accepted.add("sharp-sharp")
+    if glyph not in accepted:
+        raise ValueError("The accidental marking disagrees with the spelled pitch or is unsupported.")
+    return f"{step}{SPELLING[alter]}{octave}:{duration}"
+
+
+def _bar_id(measure, index):
+    bar_id = measure.get("id")
+    if bar_id and bar_id.startswith(ID_PREFIX):
+        encoded = bar_id[len(ID_PREFIX):]
+        try:
+            return b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True).decode()
+        except (Base64Error, UnicodeDecodeError):
+            pass  # An unrelated exporter may coincidentally use our prefix.
+    return bar_id or f"m{index}"
+
+
+def import_xml(data: bytes) -> dict:
+    """Import one part with one treble staff; reject unrepresentable notation."""
+    root = _parse_xml(data)
+    if root.tag != "score-partwise":
+        raise ValueError("Only partwise MusicXML scores are supported.")
+    _allowed(root, {"work", "movement-number", "movement-title", "identification", "defaults", "credit", "part-list", "part"})
+    part = _one(root, "part")
+    part_list = _one(root, "part-list")
+    _allowed(part_list, {"score-part"})
+    declared = _one(part_list, "score-part")
+    if not declared.get("id") or part.get("id") != declared.get("id"):
+        raise ValueError("The MusicXML score part and part list must match.")
+    _allowed(part, {"measure"})
+    state = {"fifths": 0, "beats": 4, "beat_type": 4, "divisions": None, "voice": None}
+    measures = []
+    for index, measure in enumerate(part, 1):
+        events = []
+        try:
+            _allowed(measure, {"attributes", "note", "print", "barline"})
+            for item in measure:
+                if item.tag == "attributes":
+                    _read_attrs(item, state, index == 1 and not events)
+                elif item.tag == "note":
+                    events.append(_read_note(item, state))
+                elif item.tag == "barline":
+                    # Decorative bar styles may be regenerated, repeat/ending
+                    # information changes performance and must be preserved.
+                    _allowed(item, {"bar-style"})
+        except ValueError as exc:
+            raise ValueError(f"Measure {index}: {exc}") from exc
+        measures.append({"id": _bar_id(measure, index), "tokens": events})
+    title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
+    return validate_score({"title": title, "fifths": state["fifths"], "beats": state["beats"],
+                           "beat_type": state["beat_type"], "measures": measures})

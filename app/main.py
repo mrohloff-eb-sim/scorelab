@@ -1,0 +1,341 @@
+"""ScoreLab's same-origin, single-user HTTP API and browser application."""
+from contextlib import asynccontextmanager
+from functools import lru_cache
+import hashlib
+from importlib.util import find_spec
+from io import BytesIO
+import json
+import os
+import zipfile
+from xml.etree import ElementTree as ET
+from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from . import notation, store
+from .images import MAX_BYTES, MAX_PAGES, decode
+
+BASE = Path(__file__).resolve().parents[1]
+# The default location is relative to the checkout; an environment override is useful in tests.
+DATA = Path(os.environ.get("SCORELAB_DATA", BASE / "data")).resolve()
+MODEL = Path(os.environ.get("SCORELAB_MODEL", DATA / "models" / "active.pt")).resolve()
+_demo_model = BASE / "models" / "synthetic-baseline.pt"
+decode_lock = Lock()
+inference_lock = Lock()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store.initialize(DATA)
+    yield
+
+
+app = FastAPI(title="ScoreLab", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def local_origin(request: Request, call_next):
+    # Browser writes must come from this instance. Command-line clients need no Origin.
+    origin = request.headers.get("origin")
+    if (request.method not in {"GET", "HEAD", "OPTIONS"} and origin
+            and urlsplit(origin).netloc != request.headers.get("host")):
+        return JSONResponse({"detail": "Open the editor on the same origin as the API."}, 403)
+    return await call_next(request)
+
+
+@app.exception_handler(ValueError)
+async def bad_data(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=422)
+
+
+class NewScore(BaseModel):
+    title: str = Field(default="Untitled score", min_length=1, max_length=200)
+    example: bool = False
+
+
+class Edit(BaseModel):
+    revision: int = Field(ge=1)
+    score: dict
+
+
+class Order(BaseModel):
+    ids: list[str]
+
+
+class Interval(BaseModel):
+    steps: int = Field(ge=-21, le=21)
+    semitones: int = Field(ge=-36, le=36)
+    revision: int | None = None
+
+
+class Region(BaseModel):
+    page_id: str
+    box: list[int] = Field(min_length=4, max_length=4)
+
+
+class Confirmation(Region):
+    revision: int
+    measure_ids: list[str] = Field(min_length=1)
+    consent: bool
+
+
+def model_path():
+    # A locally promoted checkpoint takes precedence over the bundled synthetic baseline.
+    if MODEL.exists() or "SCORELAB_MODEL" in os.environ:
+        return MODEL
+    return _demo_model
+
+
+@lru_cache(maxsize=4)
+def model_hash(path, mtime_ns, size):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()[:12]
+
+
+def model_info():
+    path = model_path()
+    if not path.is_file() or find_spec("torch") is None:
+        return {"model_ready": False, "model_version": None}
+    stat = path.stat()
+    return {"model_ready": True, "model_version": model_hash(path, stat.st_mtime_ns, stat.st_size)}
+
+
+@app.get("/api/status")
+def status():
+    return model_info()
+
+
+@app.get("/api/scores")
+def scores():
+    with store.connect(DATA) as db:
+        return [dict(row) for row in db.execute("SELECT id,title FROM scores ORDER BY rowid DESC")]
+
+
+@app.post("/api/scores", status_code=201)
+def new_score(body: NewScore):
+    phrases = [["C4:q","E4:q","G4:q","E4:q"], ["D4:q","F4:q","A4:h"],
+               ["G4:q","E4:e","F4:e","G4:q","D4:q"], ["C4:h","R:h"]] if body.example else [[]]
+    doc = {"title": body.title.strip() or "Untitled score", "fifths": 0, "beats": 4,
+           "beat_type": 4, "measures": [{"id": store.new_id(), "tokens": p} for p in phrases]}
+    with store.connect(DATA, write=True) as db:
+        return store.create(db, notation.validate_score(doc))
+
+
+@app.get("/api/scores/{sid}")
+def get_score(sid: str):
+    with store.connect(DATA) as db:
+        return store.detail(db, sid)
+
+
+@app.put("/api/scores/{sid}")
+def update_score(sid: str, body: Edit):
+    document = notation.validate_score(body.score)
+    with store.connect(DATA, write=True) as db:
+        return store.save(db, sid, body.revision, document)
+
+
+@app.get("/api/scores/{sid}/xml")
+def xml(sid: str):
+    with store.connect(DATA) as db:
+        document = json.loads(store.current(db, sid)["document"])
+    return Response(notation.export_xml(document), media_type="application/xml",
+                    headers={"Content-Disposition": 'attachment; filename="score.musicxml"'})
+
+
+def limited(file, limit):
+    data = file.file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "File or combined upload is too large.")
+    if not data:
+        raise HTTPException(422, "The file is empty.")
+    return data
+
+
+def unpack_musicxml(raw):
+    # Read the declared score in memory; embedded files never become filesystem paths.
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as archive:
+            if len(archive.infolist()) > 256:
+                raise ValueError("Too many members in the compressed score.")
+            container = archive.getinfo("META-INF/container.xml")
+            if container.file_size > 65536:
+                raise ValueError("MusicXML container is too large.")
+            meta = archive.read(container)
+            if b"<!ENTITY" in meta.upper():
+                raise ValueError("Unexpected entities in MusicXML container.")
+            root = ET.fromstring(meta)
+            entry = next((e.get("full-path") for e in root.findall(".//{*}rootfile") if e.get("full-path")), None)
+            if not entry:
+                raise ValueError("Missing score entry in compressed MusicXML.")
+            member = archive.getinfo(entry)
+            if member.file_size > 3 * 1024 * 1024:
+                raise ValueError("Uncompressed score exceeds 3 MiB.")
+            return archive.read(member)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, RuntimeError, NotImplementedError) as exc:
+        raise ValueError("Invalid compressed MusicXML file.") from exc
+
+
+@app.post("/api/scores/{sid}/import")
+def import_score(sid: str, file: UploadFile = File(...), revision: int = Form(...)):
+    raw = limited(file, 3 * 1024 * 1024)
+    if raw.startswith(b"PK"):
+        raw = unpack_musicxml(raw)
+    document = notation.import_xml(raw)
+    with store.connect(DATA, write=True) as db:
+        return store.save(db, sid, revision, document)
+
+
+@app.post("/api/scores/{sid}/transpose", status_code=201)
+def new_edition(sid: str, body: Interval):
+    with store.connect(DATA, write=True) as db:
+        parent = store.current(db, sid)
+        if body.revision is not None:
+            store.check_revision(parent, body.revision)
+        doc = notation.transpose(json.loads(parent["document"]), body.steps, body.semitones)
+        doc["title"] = f'{doc["title"][:165]} ({body.semitones:+d} semitones)'
+        return store.create(db, doc, sid, parent["revision"])
+
+
+def page_data(db, sid, pid):
+    row = db.execute("SELECT * FROM pages WHERE score_id=? AND id=?", (sid, pid)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Source page not found.")
+    return row
+
+
+@app.get("/api/scores/{sid}/pages/{pid}/image")
+def page_image(sid: str, pid: str):
+    with store.connect(DATA) as db:
+        return Response(page_data(db, sid, pid)["png"], media_type="image/png")
+
+
+def insert_pages(db, sid, source_name, data, page_list, position):
+    original_id = store.new_id()
+    db.execute("INSERT INTO originals VALUES (?,?,?)", (original_id, source_name, data))
+    for offset, (name, png, width, height, regions) in enumerate(page_list):
+        db.execute("INSERT INTO pages VALUES (?,?,?,?,?,?,?,?,?)", (
+            store.new_id(), sid, position + offset, name, original_id, png, width, height,
+            json.dumps(regions)))
+
+
+@app.post("/api/scores/{sid}/pages")
+def upload_pages(sid: str, files: list[UploadFile] = File(...)):
+    with store.connect(DATA) as db:
+        store.current(db, sid)
+    # Materialize the batch first: a broken last file must not create partial pages.
+    batches = []
+    remaining = MAX_BYTES
+    count = 0
+    if len(files) > MAX_PAGES:
+        raise HTTPException(422, "Upload at most 20 pages at a time.")
+    for file in files:
+        data = limited(file, remaining)
+        remaining -= len(data)
+        # PDFium's native renderer is not safe for concurrent calls within a process.
+        with decode_lock:
+            name, pages = decode(data, file.filename)
+        count += len(pages)
+        if count > MAX_PAGES:
+            raise HTTPException(422, "Upload at most 20 pages at a time.")
+        batches.append((name, data, pages))
+    with store.connect(DATA, write=True) as db:
+        pos = db.execute("SELECT COALESCE(MAX(position),-1)+1 FROM pages WHERE score_id=?",
+                         (sid,)).fetchone()[0]
+        for name, data, pages in batches:
+            insert_pages(db, sid, name, data, pages, pos)
+            pos += len(pages)
+        return store.detail(db, sid)
+
+
+@app.put("/api/scores/{sid}/pages/order")
+def order_pages(sid: str, body: Order):
+    with store.connect(DATA, write=True) as db:
+        ids = [r[0] for r in db.execute("SELECT id FROM pages WHERE score_id=?", (sid,))]
+        if sorted(body.ids) != sorted(ids):
+            raise HTTPException(409, "Page list changed. Reload before reordering.")
+        db.executemany("UPDATE pages SET position=? WHERE id=? AND score_id=?",
+                       ((i, pid, sid) for i, pid in enumerate(body.ids)))
+        return store.detail(db, sid)
+
+
+@app.post("/api/scores/{sid}/pages/{pid}/replace")
+def replace_page(sid: str, pid: str, file: UploadFile = File(...)):
+    data = limited(file, MAX_BYTES)
+    with decode_lock:
+        name, pages = decode(data, file.filename)
+    if len(pages) != 1:
+        raise HTTPException(422, "Choose one image or a one-page PDF for replacement.")
+    with store.connect(DATA, write=True) as db:
+        old = page_data(db, sid, pid)
+        db.execute("DELETE FROM pages WHERE id=?", (pid,))
+        insert_pages(db, sid, name, data, pages, old["position"])
+        return store.detail(db, sid)
+
+
+def source_image(db, sid, region):
+    page = page_data(db, sid, region.page_id)
+    left, top, right, bottom = region.box
+    if not (0 <= left < right <= page["width"] and 0 <= top < bottom <= page["height"]):
+        raise HTTPException(422, "Draw a crop inside the source page.")
+    with Image.open(BytesIO(page["png"])) as image:
+        return image.convert("L")
+
+
+@app.post("/api/scores/{sid}/recognize")
+def recognize(sid: str, body: Region):
+    with store.connect(DATA) as db:
+        image = source_image(db, sid, body).crop(tuple(body.box))
+    info = model_info()
+    if not info["model_ready"]:
+        raise HTTPException(503, "Install the machine-learning dependencies and configure a trained checkpoint to scan.")
+    # Import lazily so editing, uploads and verification work with only the base install.
+    from scanner.infer import predict
+    import torch
+    with inference_lock:
+        torch.set_num_threads(min(4, os.cpu_count() or 1))
+        tokens = predict(image, model_path())
+    return {"tokens": tokens, "model": info["model_version"]}
+
+
+@app.post("/api/scores/{sid}/verify")
+def verify(sid: str, body: Confirmation):
+    from research.feedback import record_example
+    with store.connect(DATA, write=True) as db:
+        row = store.current(db, sid)
+        store.check_revision(row, body.revision)
+        if row["parent"] is not None:
+            raise HTTPException(422, "Verify the written notation in the original score edition.")
+        doc = json.loads(row["document"])
+        measures = doc["measures"]
+        ids = [m["id"] for m in measures]
+        if body.measure_ids[0] not in ids:
+            raise HTTPException(422, "Selected measure no longer exists.")
+        start = ids.index(body.measure_ids[0])
+        selected = measures[start:start + len(body.measure_ids)]
+        if [m["id"] for m in selected] != body.measure_ids:
+            raise HTTPException(422, "Select a consecutive range of measures in reading order.")
+        if any(not m["tokens"] for m in selected):
+            raise HTTPException(422, "Transcribe the selected measures before verification.")
+        tokens = []
+        for m in selected:
+            # A confirmed crop includes the final visible barline, as in synthetic training.
+            tokens.extend(m["tokens"])
+            tokens.append("|")
+        image = source_image(db, sid, body)
+        saved = record_example(DATA, image=image, page_id=body.page_id, score_id=sid,
+            box=body.box, measure_ids=body.measure_ids, revision=body.revision,
+            tokens=tokens, consent=body.consent)
+        for bar in selected:
+            db.execute("INSERT OR REPLACE INTO anchors VALUES (?,?,?,?,?)", (
+                sid, bar["id"], body.page_id, json.dumps(body.box), store.signature(doc, bar)))
+        anchors = store.active_anchors(db, sid, doc)
+    return {"saved": saved, "did_verify": True, "anchors": anchors}
+
+
+app.mount("/", StaticFiles(directory=BASE / "web", html=True), name="editor")
