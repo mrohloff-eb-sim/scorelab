@@ -1,0 +1,45 @@
+// The score clock counts sixteenths. Both melody and harmony use this same Web Audio origin.
+const TICK_SECONDS = 0.125;
+const pitchOffsets = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
+
+function melodyMidi(pitch) {
+  const [, letter, accidental, octave] = /^([A-G])([#b]*)(\d)$/.exec(pitch);
+  const alter = [...accidental].reduce((n, sign) => n + (sign === '#' ? 1 : -1), 0);
+  return 12 * (Number(octave) + 1) + pitchOffsets[letter] + alter;
+}
+
+function tone(context, destination, midi, when, seconds, peak, accompaniment) {
+  const oscillator = context.createOscillator(), envelope = context.createGain();
+  oscillator.frequency.value = 440 * 2 ** ((midi - 69) / 12);
+  oscillator.type = accompaniment ? 'sine' : 'triangle';
+  envelope.gain.setValueAtTime(0.0001, when);
+  envelope.gain.exponentialRampToValueAtTime(peak, when + (accompaniment ? .025 : .012));
+  if (accompaniment) {
+    // Keep the chord audible until its written change; a short release avoids clicks.
+    envelope.gain.setValueAtTime(peak, when + seconds - Math.min(.055, seconds / 4));
+  }
+  envelope.gain.exponentialRampToValueAtTime(.0001, when + seconds * (accompaniment ? 1 : .94));
+  oscillator.connect(envelope);
+  envelope.connect(destination);
+  oscillator.start(when);
+  oscillator.stop(when + seconds);
+}
+
+export function schedulePerformance(context, performance, voicings, chordBus) {
+  const origin = context.currentTime + .04;
+  for (const {pitch, start, ticks} of performance.melody) {
+    if (pitch !== 'R') {
+      tone(context, context.destination, melodyMidi(pitch), origin + start * TICK_SECONDS,
+        ticks * TICK_SECONDS, .16, false);
+    }
+  }
+  for (const {symbols, start, ticks} of performance.harmony) {
+    // Voices may print the same symbol or share chord tones. Sound each MIDI pitch once.
+    const pitches = new Set(symbols.flatMap(symbol => voicings.get(symbol)));
+    const level = .15 / pitches.size;
+    for (const midi of pitches) {
+      tone(context, chordBus, midi, origin + start * TICK_SECONDS, ticks * TICK_SECONDS, level, true);
+    }
+  }
+  return origin + performance.duration * TICK_SECONDS;
+}

@@ -10,6 +10,7 @@ import zipfile
 from xml.etree import ElementTree as ET
 from pathlib import Path
 from threading import Lock
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -37,7 +38,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.7.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -65,8 +66,15 @@ class Edit(BaseModel):
     score: dict
 
 
+ChordSymbol = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class ChordInput(BaseModel):
-    symbol: str = Field(min_length=1, max_length=64)
+    symbol: ChordSymbol
+
+
+class ChordVoicingInput(BaseModel):
+    symbols: list[ChordSymbol]
 
 
 class Order(BaseModel):
@@ -129,6 +137,13 @@ def normalize_chord(body: ChordInput):
     # Preview the same spelling that validation, transposition and MusicXML will use.
     from .chords import normalize_symbol
     return {"symbol": normalize_symbol(body.symbol)}
+
+
+@app.post("/api/chords/voicings")
+def chord_voicings(body: ChordVoicingInput):
+    # Keep the exact request keys so a client can look up an aliased or Unicode symbol.
+    from .chords import chord_voicing
+    return {"voicings": {symbol: chord_voicing(symbol) for symbol in dict.fromkeys(body.symbols)}}
 
 
 @app.get("/api/scores")

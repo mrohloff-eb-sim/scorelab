@@ -27,7 +27,8 @@ const settings = `
     <p>Click the staff to use these controls. Press <kbd>Esc</kbd> to return to Select.</p>
     <dl>
       <dt>Duration</dt><dd>In Place notes or Place rests, the duration keys change what you enter next. In Select, they change the selected note or rest by one step.</dd>
-      <dt>Pitch and rests</dt><dd><kbd>Shift</kbd> + <kbd>A–G</kbd> sets the pitch. <kbd>Shift</kbd> + <kbd>R</kbd> sets a rest. Unassigned letters A–G also set the pitch.</dd>
+      <dt>Pitch and rests</dt><dd><kbd>Shift</kbd> + <kbd>A–G</kbd> sets the pitch. Place rests arms the tool for your next click. <kbd>Shift</kbd> + <kbd>R</kbd> converts the selected note to a rest. Unassigned letters A–G also set the pitch.</dd>
+      <dt>Bars and lines</dt><dd><kbd>Space</kbd> inserts a new bar. <kbd>Enter</kbd> starts a new staff line. In an unfinished open bar it continues the same bar on that line.</dd>
       <dt>Navigation</dt><dd>← and → select a note. ↑ and ↓ change its pitch. Hold <kbd>Alt</kbd> with ← or → to move a note, or with ↑ or ↓ to switch voices at the same barline.</dd>
       <dt>Editing</dt><dd><kbd>Delete</kbd> removes the selection. <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Z</kbd> undoes an edit. Add <kbd>Shift</kbd> to redo.</dd>
       <dt>Chords and links</dt><dd>In Chord mode, <kbd>Enter</kbd> edits the selected beat. In Tie, Slur or Link bars mode, select the second endpoint and press <kbd>Enter</kbd>.</dd>

@@ -75,23 +75,27 @@ export function dropSpansForMeasures(score, ids) {
 
 const tickLengths = {w:16, h:8, q:4, e:2, s:1};
 
+function positionGroup(positions, group, order, start) {
+  // All voices share the onset. The longest written voice determines their next entrance.
+  let end = start;
+  for (const bar of group.bars) {
+    let time = start;
+    const starts = bar.tokens.map(token => {
+      const onset = time;
+      time += tickLengths[token.split(':')[1]];
+      return onset;
+    });
+    positions.set(bar.id, {tokens:bar.tokens, starts, order, voice:bar.voice ?? 1});
+    end = Math.max(end, time);
+  }
+  return end;
+}
+
 function measurePositions(score) {
   const positions = new Map();
-  let slotStart = 0;
+  let start = 0;
   for (const [order, group] of voiceGroups(score).entries()) {
-    let nextSlot = slotStart;
-    for (const bar of group.bars) {
-      let time = slotStart;
-      const starts = bar.tokens.map(token => {
-        const start = time;
-        time += tickLengths[token.split(':')[1]];
-        return start;
-      });
-      positions.set(bar.id, {tokens:bar.tokens, starts, order, voice:bar.voice ?? 1});
-      // A shorter voice falls silent until the last voice finishes the slot.
-      nextSlot = Math.max(nextSlot, time);
-    }
-    slotStart = nextSlot;
+    start = positionGroup(positions, group, order, start);
   }
   return positions;
 }
@@ -176,11 +180,10 @@ export function pruneSpans(score) {
   return previous.length - retained.length;
 }
 
-export function playbackTimeline(score) {
-  const positions = measurePositions(score);
+function melodyEvents(positions, spans) {
   // Index valid continuations by endpoint, so ties in one lane cannot extend another lane's oscillator.
   const tiedEnds = new Map();
-  for (const span of score.spans || []) {
+  for (const span of spans) {
     if (span.kind !== 'tie' || endpointProblem(positions, span)) continue;
     const {measureId, index} = span.end;
     if (!tiedEnds.has(measureId)) tiedEnds.set(measureId, new Set());
@@ -200,6 +203,87 @@ export function playbackTimeline(score) {
     }
   }
   return result.sort((a,b) => a.start - b.start || a.voice - b.voice);
+}
+
+function addChordMarks(pending, bar, start) {
+  if (!bar.chords?.length) return -1;
+  const voice = bar.voice ?? 1;
+  if (!pending.has(voice)) pending.set(voice, []);
+  const lane = pending.get(voice);
+  // A later written fragment can supply a replacement at a tick also reachable
+  // from the unfinished earlier fragment. Its first mark supersedes that lane's
+  // remaining previewed changes, without discarding marks from parallel staves.
+  const first = start + bar.chords[0].at;
+  while (lane.length && lane.at(-1).start >= first) lane.pop();
+  for (const {at, symbol} of bar.chords) lane.push({start:start + at, symbol});
+  return lane.at(-1).start;
+}
+
+function finishChordMarks(pending, changes) {
+  let lastMark = -1;
+  for (const lane of pending.values()) {
+    for (const {start, symbol} of lane) {
+      if (!changes.has(start)) changes.set(start, new Set());
+      changes.get(start).add(symbol);
+      lastMark = Math.max(lastMark, start);
+    }
+  }
+  pending.clear();
+  return lastMark;
+}
+
+function harmonyTailEnd(lastMark, barStart, capacity, beat, open) {
+  // Where no note specifies the ending, a closed bar holds through the meter.
+  // An unfinished bar gives its final symbol one beat at most.
+  const nextDownbeat = barStart + (Math.floor((lastMark - barStart) / capacity) + 1) * capacity;
+  return open ? Math.min(lastMark + beat, nextDownbeat) : nextDownbeat;
+}
+
+export function buildPerformance(score) {
+  const beat = 16 / (score.beat_type ?? 4);
+  const capacity = (score.beats ?? 4) * beat;
+  const groups = voiceGroups(score);
+  const positions = new Map(), pending = new Map(), changes = new Map();
+  let duration = 0, barStart = 0;
+  for (const [order, group] of groups.entries()) {
+    const start = duration;
+    duration = positionGroup(positions, group, order, start);
+    let groupLastMark = -1;
+    for (const bar of group.bars) {
+      groupLastMark = Math.max(groupLastMark, addChordMarks(pending, bar, start));
+    }
+
+    // A visual cut inside a bar has no musical duration. An open end between
+    // separately stored fragments also preserves the elapsed beats in the bar.
+    const open = group.primary.openEnd;
+    if (open && order < groups.length - 1) {
+      if (duration === start && groupLastMark >= start) {
+        // A chord-only fragment has no note to advance the clock. Give the
+        // last marking time to sound before the next written harmony.
+        duration = harmonyTailEnd(groupLastMark, barStart, capacity, beat, true);
+      }
+      barStart += Math.floor((duration - barStart) / capacity) * capacity;
+      continue;
+    }
+
+    const lastMark = finishChordMarks(pending, changes);
+    if (lastMark >= duration) {
+      duration = harmonyTailEnd(lastMark, barStart, capacity, beat, open);
+    }
+    barStart = duration;
+  }
+
+  // Harmony is printed on the ensemble. Simultaneous markings form one attack;
+  // each harmony lasts until a new explicit change or the end of the score.
+  const starts = [...changes.keys()].sort((a,b) => a-b);
+  const harmony = starts.map((start, i) => ({
+    start, ticks:(starts[i+1] ?? duration) - start, symbols:[...changes.get(start)],
+  }));
+  return {melody:melodyEvents(positions, score.spans || []), harmony, duration};
+}
+
+export function playbackTimeline(score) {
+  return buildPerformance(score).melody;
 }
 
 export function playbackEvents(score) {

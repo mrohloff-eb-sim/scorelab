@@ -32,20 +32,21 @@
         <div class="score-head">
           <div class="heading-copy"><div class="eyebrow"><span class="line"></span>Score editor</div>
           <input id="score-title" value="Opening score…" aria-label="Score title" maxlength="160" spellcheck="false"></div>
-          <div class="head-actions"><button id="transpose" class="btn"><span aria-hidden="true">♯</span> Transpose</button><button id="play" class="btn primary"><span class="play-icon" aria-hidden="true"></span><span>Play</span></button></div>
+          <div class="head-actions"><button id="transpose" class="btn"><span aria-hidden="true">♯</span> Transpose</button>
+            <label id="chord-playback-option" hidden><input type="checkbox" id="play-chords" checked>Play chords</label>
+            <button id="play" class="btn primary"><span class="play-icon" aria-hidden="true"></span><span>Play</span></button></div>
         </div>
         <div class="toolrow" aria-label="Notation tools">
           <div class="tool-group"><button class="icon" id="undo" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)">↶</button><button class="icon" id="redo" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)">↷</button></div>
-          <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option></select>
-          <button id="rest" class="tool-text" title="Change selected note to a rest (Shift+R)">Rest</button></div>
+          <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option></select></div>
           <div class="tool-group accidentals"><button class="icon" data-acc="b" aria-label="Set flat" title="Flat">♭</button><button class="icon" data-acc="" aria-label="Set natural pitch" title="Natural">♮</button><button class="icon" data-acc="#" aria-label="Set sharp" title="Sharp">♯</button></div>
-          <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" title="Insert a measure">+ Bar</button><button id="add-line" class="tool-text" title="Start a new staff line after the selected bar">+ Line</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
+          <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" aria-keyshortcuts="Space" title="Insert a measure (Space)">+ Bar</button><button id="add-line" class="tool-text" aria-keyshortcuts="Enter" title="Start a new staff line (Enter)">+ Line</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
         </div>
         <div class="entry-tools" role="group" aria-label="Staff editing modes">
           <div class="entry-modes" role="group" aria-label="Pointer tools">
             <button type="button" class="mode-btn" id="select-tool" aria-pressed="true" title="Select and move notes (Esc)">Select</button>
             <button type="button" class="mode-btn" id="entry-notes" aria-pressed="false" title="Click a staff line or space to enter a note">Place notes</button>
-            <button type="button" class="mode-btn" id="entry-rests" aria-pressed="false" title="Click the staff to place a rest">Place rests</button>
+            <button type="button" class="mode-btn" id="entry-rests" aria-pressed="false" draggable="true" title="Click the staff to place a rest, or drag a rest onto the staff">Place rests</button>
             <button type="button" class="mode-btn" id="chord-tool" aria-pressed="false" title="Place or change a chord above the staff">Chord</button>
           </div>
           <div class="entry-modes" role="group" aria-label="Note connections">

@@ -5,7 +5,8 @@ import { SourcePanel } from './sources.js';
 import { applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
 import { addVoice, groupForBar, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
 import { continuationControl, pruneContinuations, restsUntilFragment, toggleContinuation } from './line-ends.js';
-import { dropSpansForMeasures, moveToken, playbackTimeline, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
+import { buildPerformance, dropSpansForMeasures, moveToken, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
+import { schedulePerformance } from './playback-audio.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
 const $ = id => document.getElementById(id);
@@ -17,7 +18,7 @@ const scorePath = (suffix = '') => '/api/scores/'+detail.id+suffix;
 const freshId = () => 'm-'+(globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
 let detail=null, library=[], selected={measureId:null,index:-1}, undoStack=[], redoStack=[];
 let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false;
-let changeId=0, zoom=100, toastTimer, nextDuration='q', audio=null, stopTimer=null;
+let changeId=0, zoom=100, toastTimer, nextDuration='q', playback=null;
 let mode='select', spanStart=null, linkAnchor=null, modalGeneration=0;
 const staff = new StaffEditor($('staff'), {
   select: (measureId,index,event,fragmentStart)=>onStaffSelect(measureId,index,fragmentStart),
@@ -158,6 +159,7 @@ function createVoice() {
 function paint() {
   if(!detail)return;
   const score=detail.score;
+  $('chord-playback-option').hidden=!score.measures.some(bar=>bar.chords?.length);
   if(!score.measures.some(bar=>bar.id===selected.measureId))selected={measureId:score.measures[0].id,index:-1};
   const bar=currentBar();
   selected.index=Math.min(selected.index,bar.tokens.length-1);
@@ -519,10 +521,12 @@ function insertToken(pitch,hit=null) {
     const bars=detail.score.measures;
     const bar=hit?bars.find(b=>b.id===hit.measureId):currentBar();
     let index=hit?hit.insertIndex:(selected.index<0?bar.tokens.length:selected.index+1);
-    // Dropping directly on a symbol replaces its pitch and keeps its duration.
-    if(hit && hit.index>=0) {
+    // A rest dropped on a pitched note follows it. Shift+R is the explicit conversion action.
+    const hitNote=hit && hit.index>=0;
+    if(hitNote && (pitch!=='R' || bar.tokens[hit.index].startsWith('R:'))) {
       index=hit.index;bar.tokens[index]=pitch+':'+bar.tokens[index].split(':')[1];
     } else {
+      if(hitNote)index=hit.index+1;
       const start=hit?hit.fragmentStart:selected.fragmentStart;
       if(!hit && selected.index<0 && start!==undefined) {
         const stop=groupForBar(detail.score,bar.id).primary.systemBreaks?.find(cut=>cut>start);
@@ -553,6 +557,10 @@ function placeToken(measureId,insertIndex,pitch,hitIndex=-1,fragmentStart) {
       }
       spliceTokens(score,measureId,hitIndex,end-hitIndex,...replacement);
       selected={measureId,index:hitIndex};
+    } else if(occupied && pitch==='R') {
+      // Placing a rest over a notehead adds time after that note.
+      spliceTokens(score,measureId,hitIndex+1,0,'R:'+nextDuration);
+      selected={measureId,index:hitIndex+1};
     } else if(occupied && occupied.split(':')[1]===nextDuration) {
       bar.tokens[hitIndex]=pitch+':'+nextDuration;
       selected={measureId,index:hitIndex};
@@ -637,14 +645,34 @@ function changeContinuation() {
   });
   $('staff').focus({preventScroll:true});revealSelectedMeasure();
 }
+function continueOpenLine(bar,group,written,capacity) {
+  const ticks=boundaries(bar);
+  // An empty continuation is already the new input line. Reuse its cut on another Enter.
+  const emptyFragment=selected.fragmentStart && ticks.at(-1)<=selected.fragmentStart;
+  const tick=selected.index>=0 ? ticks[selected.index+1] : emptyFragment ? selected.fragmentStart : written;
+  const action=continuationControl(group,bar,{index:-1,fragmentStart:tick},capacity);
+  if(action.tick===undefined){notice(action.hint);return;}
+  const next=ticks.indexOf(tick);
+  const index=next>=0 && next<bar.tokens.length ? next : -1;
+  if(action.remove)select(bar.id,index,tick);
+  else edit(()=>{
+    // Keep source links, voice and playback by addressing the next fragment of the same bar.
+    toggleContinuation(group.primary,tick);
+    selected=index>=0 ? {measureId:bar.id,index} : {measureId:bar.id,index,fragmentStart:tick};
+  });
+}
 function addLine() {
   if(!detail || lock || conflicted)return;
   const bar=currentBar(), groups=voiceGroups(detail.score);
   const slot=groups.findIndex(group=>group.primary.id===(bar.startWith||bar.id));
+  const group=groups[slot], capacity=detail.score.beats*16/detail.score.beat_type;
+  const written=Math.max(...group.bars.map(lane=>boundaries(lane).at(-1)));
   const next=groups[slot+1];
   // A line break moves all voices together; retain the selected lane when present.
   const nextBar=next?.bars.find(candidate=>candidate.voice===bar.voice) || next?.primary;
-  if(next && (next.primary.newSystem || groups[slot].primary.openEnd)) {
+  if(group.primary.openEnd && written<capacity) {
+    continueOpenLine(bar,group,written,capacity);
+  } else if(next && (next.primary.newSystem || group.primary.openEnd)) {
     // Reusing a line that is already present is a navigation action, not an edit.
     if(['tie','slur','link'].includes(mode))setMode('select');
     select(nextBar.id,-1);
@@ -803,44 +831,67 @@ const inspector=new SourcePanel($('source-panel'), {
   }
 });
 
-/* Web Audio previews the written pitches at a fixed practice tempo. */
+// Share in-flight and completed chord lookups across replays. A failed lookup can be retried.
+const voicingCache=new Map();
+async function loadVoicings(harmony) {
+  const symbols=[...new Set(harmony.flatMap(change=>change.symbols))];
+  const missing=symbols.filter(symbol=>!voicingCache.has(symbol));
+  if(missing.length) {
+    const batch=request('/api/chords/voicings','POST',{symbols:missing});
+    for(const symbol of missing) {
+      voicingCache.set(symbol,batch.then(result=>{
+        const tones=result.voicings?.[symbol];
+        if(!Array.isArray(tones)||!tones.length||!tones.every(Number.isInteger))throw Error('Missing playback pitches for '+symbol+'.');
+        return tones;
+      }).catch(err=>{voicingCache.delete(symbol);throw err;}));
+    }
+  }
+  const pitches=await Promise.all(symbols.map(symbol=>voicingCache.get(symbol)));
+  return new Map(symbols.map((symbol,i)=>[symbol,pitches[i]]));
+}
+
 function stopPlayback() {
-  clearTimeout(stopTimer);
-  if(audio){const old=audio;audio=null;old.close().catch(()=>{});}
+  if(playback) {
+    clearTimeout(playback.timer);
+    playback.context.close().catch(()=>{});
+    playback=null;
+  }
   $('play').classList.remove('playing');$('play').lastElementChild.textContent='Play';
 }
 async function togglePlayback() {
-  if(audio){stopPlayback();return;}
+  if(playback){stopPlayback();return;}
   if(!detail)return;
-  const events=playbackTimeline(detail.score);
-  if(!events.length){notice('Add notes to play this score.');return;}
+  const performance=buildPerformance(detail.score);
+  if(!performance.duration){notice('Add notes or chord symbols to play this score.');return;}
   const Audio=window.AudioContext||window.webkitAudioContext;
   if(!Audio)throw Error('This browser does not support audio playback.');
-  const context=new Audio();audio=context;await context.resume();
-  if(audio!==context)return;
-  const pitchOffsets={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
-  // Every voice uses the same audio-clock origin. The longest voice determines the end.
-  const origin=context.currentTime+.04;
-  let end=origin;
-  for(const {pitch,ticks,start} of events) {
-    const when=origin+start*.125;
-    const seconds=ticks*.125;
-    end=Math.max(end,when+seconds);
-    if(pitch!=='R') {
-      const match=/^([A-G])([#b]*)(\d)$/.exec(pitch);
-      const alter=[...match[2]].reduce((n,c)=>n+(c==='#'?1:-1),0);
-      const midi=12*(Number(match[3])+1)+pitchOffsets[match[1]]+alter;
-      const oscillator=context.createOscillator(),gain=context.createGain();
-      oscillator.type='triangle';oscillator.frequency.value=440*2**((midi-69)/12);
-      gain.gain.setValueAtTime(.0001,when);
-      gain.gain.exponentialRampToValueAtTime(.16,when+.012);
-      gain.gain.exponentialRampToValueAtTime(.0001,when+seconds*.94);
-      oscillator.connect(gain);gain.connect(context.destination);
-      oscillator.start(when);oscillator.stop(when+seconds);
-    }
-  }
+  const context=new Audio(), session={context,chordBus:null,timer:null};
+  playback=session;
   $('play').classList.add('playing');$('play').lastElementChild.textContent='Stop';
-  stopTimer=setTimeout(stopPlayback,(end-context.currentTime+.03)*1000);
+  try {
+    // Resume inside the click gesture. Start the common clock only after voicings are ready.
+    const [,voicings]=await Promise.all([context.resume(),loadVoicings(performance.harmony)]);
+    if(playback!==session)return; // Stop, a score switch, or a later Play superseded this request.
+    if(performance.harmony.length) {
+      session.chordBus=context.createGain();
+      session.chordBus.gain.value=$('play-chords').checked?1:0;
+      session.chordBus.connect(context.destination);
+    }
+    const end=schedulePerformance(context,performance,voicings,session.chordBus);
+    session.timer=setTimeout(()=>{if(playback===session)stopPlayback();},(end-context.currentTime+.03)*1000);
+  } catch(err) {
+    if(playback!==session)return;
+    stopPlayback();
+    throw err;
+  }
+}
+function setChordAudibility() {
+  if(!playback?.chordBus)return;
+  const gain=playback.chordBus.gain, now=playback.context.currentTime;
+  // Fade this bus only: muting must not restart a held chord or move a melody onset.
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(gain.value,now);
+  gain.linearRampToValueAtTime($('play-chords').checked?1:0,now+.012);
 }
 function setZoom(value) {
   zoom=Math.max(60,Math.min(180,value));
@@ -884,6 +935,7 @@ $('new-score').onclick=()=>guard(createScore);
 $('empty-create').onclick=()=>guard(createScore);
 $('undo').onclick=()=>history(true);$('redo').onclick=()=>history(false);
 $('play').onclick=()=>guard(togglePlayback);$('transpose').onclick=()=>guard(transpose);
+$('play-chords').onchange=setChordAudibility;
 $('score-settings').onclick=()=>guard(scoreSettings);$('download').onclick=()=>guard(download);
 for(const [name,id] of Object.entries(modeButtons)) {
   $(id).onclick=()=>toggleTool(name);
@@ -923,7 +975,6 @@ function stepDuration(longer) {
   const menu=$('duration'), option=menu.options[menu.selectedIndex+(longer?-1:1)];
   if(option)changeDuration(option.value);
 }
-$('rest').onclick=()=>replacePitch('R');
 $('add-note').onclick=()=>insertToken(inKey('C',4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
 $('add-line').onclick=addLine;$('join-line').onclick=joinLine;
 $('open-line-end').onclick=toggleOpenEnd;$('continue-bar').onclick=changeContinuation;
@@ -941,8 +992,10 @@ for(const btn of document.querySelectorAll('[data-acc]'))btn.onclick=()=>{
   if(!pitch || pitch==='R'){notice('Select a pitched note.');return;}
   replacePitch(pitch[0]+btn.dataset.acc+pitch.at(-1));
 };
-for(const [id,kind] of [['add-note','note'],['rest','rest']]){
-  const button=$(id);button.draggable=true;button.title+=' · Drag onto the staff';
+// Dragging explicitly targets a staff position. Clicking the rest tool only arms placement.
+for(const [id,kind] of [['add-note','note'],['entry-rests','rest']]){
+  const button=$(id);button.draggable=true;
+  if(kind==='note')button.title+=' · Drag onto the staff';
   button.ondragstart=event=>{event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-scorelab-event',kind);};
 }
 $('staff').ondragover=event=>{if(event.dataTransfer.types.includes('application/x-scorelab-event'))event.preventDefault();};
@@ -979,9 +1032,17 @@ document.addEventListener('keydown',e=>{
   }
   if(!onStaff)return;
   if(e.key==='Escape'){e.preventDefault();setMode('select');return;}
-  if(e.key==='Enter' && mode==='link'){e.preventDefault();finishBarLink(selected.measureId);return;}
-  if(e.key==='Enter' && mode==='chord'){e.preventDefault();guard(chordAtSelection);return;}
-  if(e.key==='Enter' && (mode==='slur'||mode==='tie')){e.preventDefault();onStaffSelect(selected.measureId,selected.index);return;}
+  if(e.key==='Enter' || e.key===' ') {
+    if(e.altKey || e.shiftKey)return;
+    e.preventDefault();
+    if(e.repeat)return;
+    if(e.key===' ')addBar();
+    else if(mode==='link')finishBarLink(selected.measureId);
+    else if(mode==='chord')guard(chordAtSelection);
+    else if(mode==='slur'||mode==='tie')onStaffSelect(selected.measureId,selected.index);
+    else addLine();
+    return;
+  }
   if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
     e.preventDefault();const delta=e.key==='ArrowRight'?1:-1;
     if(e.altKey)moveAdjacent(delta);else selectNeighbor(delta);

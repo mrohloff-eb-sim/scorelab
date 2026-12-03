@@ -75,6 +75,31 @@ def normalize_symbol(symbol: str) -> str:
     return _symbol(*_parse_symbol(symbol))
 
 
+def _pitch_class(spelling):
+    # Reduce enharmonic names at the octave boundary, including B# and Cbb.
+    return (NATURALS[LETTERS.index(spelling[0])] + ALTERS[spelling[1:]]) % 12
+
+
+def chord_voicing(symbol: str) -> list[int]:
+    """Return ascending MIDI pitches for a block chord accompanying the treble melody."""
+    root, suffix, bass = _parse_symbol(symbol)
+    root_class = _pitch_class(root)
+    # Keep roots close to middle C's lower octave, from G2 through F#3.
+    root_note = 43 + (root_class - 7) % 12
+    intervals = [0] + [semitones for _, semitones in TONES[suffix]]
+    if not bass or _pitch_class(bass) == root_class:
+        return [root_note + step for step in intervals]
+
+    bass_note = 36 + _pitch_class(bass)  # C2–B2, with room for the harmony above it.
+    if root_note <= bass_note:
+        root_note += 12
+    # Move a matching lower chord tone into the bass. Keep compound extensions
+    # in their written upper register, even when the bass doubles an extension.
+    upper = [root_note + step for step in intervals
+             if step >= 12 or (root_note + step) % 12 != bass_note % 12]
+    return [bass_note, *upper]
+
+
 def normalize_chords(value: list, capacity: int) -> list:
     """Return a detached, ordered list and reject ambiguous same-tick changes."""
     if not isinstance(value, list):
