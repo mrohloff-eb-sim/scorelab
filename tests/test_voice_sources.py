@@ -56,3 +56,16 @@ class VoiceSourceTests(unittest.TestCase):
         self.score["measures"] = [self.bars[0], self.bars[2]]
         self.score["spans"] = []
         self.assertEqual(before, self.describe("p1", "p2")["signature"])
+
+    def test_explicit_scan_review_survives_open_or_continued_editor_lines(self):
+        reviewed = self.describe("v1")
+        for layout in ({"openEnd": True}, {"systemBreaks": [4]}, {"systemBreaks": [8]}):
+            with self.subTest(layout=layout):
+                self.bars[0].update(layout)
+                self.assertEqual(self.describe("v1")["tokens"], ["E4:q"])
+                explicit = describe_ranges(self.score, reviewed["ranges"])
+                self.assertEqual(explicit["signature"], reviewed["signature"])
+                self.bars[0].pop(next(iter(layout)))
+        # A crop of a shorter voice can end before the longer partner's shared barline.
+        self.bars[0]["tokens"] = ["C4:h"]
+        self.assertEqual(self.describe("v1")["tokens"], ["E4:q"])

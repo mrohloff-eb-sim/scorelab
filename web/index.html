@@ -37,7 +37,7 @@
         <div class="toolrow" aria-label="Notation tools">
           <div class="tool-group"><button class="icon" id="undo" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)">↶</button><button class="icon" id="redo" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)">↷</button></div>
           <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option></select>
-          <button id="rest" class="tool-text" title="Change selected note to a rest (R)">Rest</button></div>
+          <button id="rest" class="tool-text" title="Change selected note to a rest (Shift+R)">Rest</button></div>
           <div class="tool-group accidentals"><button class="icon" data-acc="b" aria-label="Set flat" title="Flat">♭</button><button class="icon" data-acc="" aria-label="Set natural pitch" title="Natural">♮</button><button class="icon" data-acc="#" aria-label="Set sharp" title="Sharp">♯</button></div>
           <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" title="Insert a measure">+ Bar</button><button id="add-line" class="tool-text" title="Start a new staff line after the selected bar">+ Line</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
         </div>
@@ -58,6 +58,10 @@
             <button type="button" class="mode-btn" id="unlink-bar" title="Move this voice bar to its own start after the shared bar" hidden>Unlink bar</button>
           </div>
           <button type="button" id="chord-at-selection" class="btn small" hidden>Chord at selection</button>
+          <div class="entry-modes" role="group" aria-label="Staff line endings">
+            <button type="button" id="open-line-end" class="mode-btn" aria-pressed="false" title="End the line after this bar and hide its closing barline">Open line end</button>
+            <button type="button" id="continue-bar" class="mode-btn" disabled>Continue bar on next line</button>
+          </div>
           <button type="button" id="join-line" class="btn small" title="Remove the manual line break before this bar" hidden>Join previous line</button>
         </div>
         <div class="canvas-wrap">
@@ -73,7 +77,7 @@
           </div>
           <div class="canvas-foot"><span id="selection-label"></span><span id="save-status" role="status">Opening…</span></div>
         </div>
-        <div class="bottom-actions"><button id="score-settings" class="btn small">Key &amp; meter</button><button id="download" class="btn small">Export MusicXML <span aria-hidden="true">↓</span></button><button id="shortcuts" class="icon help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button></div>
+        <div class="bottom-actions"><button id="score-settings" class="btn small">Key &amp; meter</button><button id="download" class="btn small">Export MusicXML <span aria-hidden="true">↓</span></button><button id="shortcuts" class="btn small" aria-label="Keyboard shortcuts" title="Edit keyboard shortcuts">Shortcuts</button></div>
       </main>
       <aside id="source-panel" class="sourcepanel" aria-label="Scan and raw score"></aside>
     </div>

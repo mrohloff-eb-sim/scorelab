@@ -409,7 +409,8 @@ export class SourcePanel {
         });
         if(range.end===ticks.at(-1)) {
           const label=el('label',undefined,'barline-control');
-          const input=el('input');input.type='checkbox';input.checked=range.barline!==false;
+          const input=el('input');input.type='checkbox';
+          input.checked=range.barline ?? (range.end===barIndex.get(bar.id).closingTick);
           input.onchange=()=>{range.barline=input.checked;changed();};
           label.append(input,el('span','Closing barline visible'));section.append(label);
         }

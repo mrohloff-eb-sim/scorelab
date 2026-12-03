@@ -16,6 +16,16 @@ def _boundaries(bar):
     return ticks
 
 
+def suggested_closing_tick(group):
+    """Return the common bar-end tick if the editor draws a close after the last event."""
+    end = max(bar_duration(member) for member in group.values())
+    primary = group[1]
+    # A break at or beyond the last event leaves an editable continuation on the next line.
+    if not end or primary.get("openEnd") or any(tick >= end for tick in primary.get("systemBreaks", [])):
+        return None
+    return end
+
+
 def describe_ranges(document, ranges):
     """Build the exact melody target and the written annotations intersecting it."""
     if not isinstance(ranges, list) or not ranges:
@@ -23,6 +33,7 @@ def describe_ranges(document, ranges):
     bars = document["measures"]
     order = {bar["id"]: i for i, bar in enumerate(bars)}
     groups = measure_groups(bars)
+    closing_ticks = [suggested_closing_tick(group) for group in groups]
     slot = {bar["id"]: i for i, group in enumerate(groups) for bar in group.values()}
     bounds = {}
     segments, output_ranges, tokens, chords = [], [], [], []
@@ -42,7 +53,8 @@ def describe_ranges(document, ranges):
         if (type(start) is not int or type(end) is not int or start not in boundaries or
                 end not in boundaries or (start >= end and not (start == end == 0 and not bar["tokens"]))):
             raise ValueError("Choose start and end on written event boundaries, in reading order.")
-        barline = part.get("barline", bool(bar["tokens"]) and end == boundaries[-1])
+        # A reviewed barline describes the original scan, even if its engraving differs.
+        barline = part.get("barline", bool(bar["tokens"]) and end == closing_ticks[slot[mid]])
         if type(barline) is not bool or (barline and end != boundaries[-1]):
             raise ValueError("A closing barline can only be marked at the end of its musical bar.")
         if segments:

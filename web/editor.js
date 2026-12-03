@@ -1,7 +1,10 @@
 import { StaffEditor } from './notation.js';
+import { eventShortcutKey, readShortcuts, STORAGE_KEY, writeShortcuts } from './shortcut-keys.js';
+import { openShortcutSettings } from './shortcut-dialog.js';
 import { SourcePanel } from './sources.js';
 import { applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
 import { addVoice, groupForBar, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
+import { continuationControl, pruneContinuations, restsUntilFragment, toggleContinuation } from './line-ends.js';
 import { dropSpansForMeasures, moveToken, playbackTimeline, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
@@ -17,10 +20,10 @@ let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelR
 let changeId=0, zoom=100, toastTimer, nextDuration='q', audio=null, stopTimer=null;
 let mode='select', spanStart=null, linkAnchor=null, modalGeneration=0;
 const staff = new StaffEditor($('staff'), {
-  select: (measureId,index)=>onStaffSelect(measureId,index),
+  select: (measureId,index,event,fragmentStart)=>onStaffSelect(measureId,index,fragmentStart),
   repitch: (measureId,index,pitch)=>{if(mode==='select'){select(measureId,index);replacePitch(pitch);}},
-  insert: (measureId,insertIndex,pitch,hitIndex)=>placeToken(measureId,insertIndex,pitch,hitIndex),
-  move: (fromMeasureId,index,toMeasureId,boundary)=>{if(mode==='select')moveEvent({measureId:fromMeasureId,index},toMeasureId,boundary);},
+  insert: (measureId,insertIndex,pitch,hitIndex,fragmentStart)=>placeToken(measureId,insertIndex,pitch,hitIndex,fragmentStart),
+  move: (fromMeasureId,index,toMeasureId,boundary,fragmentStart)=>{if(mode==='select')moveEvent({measureId:fromMeasureId,index},toMeasureId,boundary,fragmentStart);},
   editChord: (measureId,at)=>guard(()=>editChord(measureId,at))
 });
 
@@ -54,6 +57,22 @@ function isValidMusic(score) {
 function setStatus(text) {$('save-status').textContent=text;}
 
 const modeButtons = {select:'select-tool',note:'entry-notes',rest:'entry-rests',chord:'chord-tool',tie:'tie-tool',slur:'slur-tool',link:'link-bars'};
+let shortcutBindings;
+function applyShortcutBindings(bindings) {
+  shortcutBindings=bindings;
+  for(const name of ['note','rest','chord']) {
+    const button=$(modeButtons[name]), key=bindings[name];
+    button.dataset.toolTitle ??= button.title;
+    button.title=button.dataset.toolTitle+' ('+key+')';
+    button.setAttribute('aria-keyshortcuts',key==='+'?'Plus':key);
+  }
+  $('duration').title='Note duration ('+bindings.longer+' longer, '+bindings.shorter+' shorter)';
+}
+applyShortcutBindings(readShortcuts());
+// A settings change in a second editor tab applies to the next keystroke here.
+window.addEventListener('storage',event=>{
+  if(event.key===STORAGE_KEY || event.key===null)applyShortcutBindings(readShortcuts());
+});
 function setMode(next) {
   mode=next;
   spanStart=null;
@@ -144,9 +163,16 @@ function paint() {
   selected.index=Math.min(selected.index,bar.tokens.length-1);
   const groups=voiceGroups(score), groupIndex=groups.findIndex(g=>g.primary.id===(bar.startWith||bar.id));
   const multi=groups.some(group=>group.bars.length>1);
-  $('join-line').hidden=!groups[groupIndex].primary.newSystem || groupIndex===0;
+  const group=groups[groupIndex], previous=groups[groupIndex-1];
+  if(selected.fragmentStart && !group.primary.systemBreaks?.includes(selected.fragmentStart))delete selected.fragmentStart;
+  $('join-line').hidden=!previous || !(group.primary.newSystem || previous.primary.openEnd);
+  $('open-line-end').setAttribute('aria-pressed',String(Boolean(group.primary.openEnd)));
+  const continuation=continuationControl(group,bar,selected,score.beats*16/score.beat_type);
+  $('continue-bar').textContent=continuation.remove?'Remove continuation':'Continue bar on next line';
+  $('continue-bar').title=continuation.hint;
+  $('continue-bar').disabled=continuation.tick===undefined;
   $('unlink-bar').hidden=!bar.startWith;
-  const removeTitle=selected.index<0 && !bar.startWith && groups[groupIndex].bars.length>1
+  const removeTitle=selected.index<0 && selected.fragmentStart ? 'Remove continuation' : selected.index<0 && !bar.startWith && groups[groupIndex].bars.length>1
     ? 'Clear primary voice' : 'Delete selected note or measure';
   $('remove').title=removeTitle;$('remove').setAttribute('aria-label',removeTitle);
   $('score-title').value=score.title;$('paper-title').textContent=score.title;
@@ -177,17 +203,20 @@ function drawLibrary() {
   }
 }
 
-function select(measureId,index) {
+function select(measureId,index,fragmentStart) {
   if(!detail || lock)return;
   const moved=selected.measureId!==measureId || selected.index!==index;
-  selected={measureId,index};paint();
+  selected={measureId,index};
+  // Only an empty area needs an explicit fragment address. Notes already have unique indices.
+  if(index<0 && Number.isInteger(fragmentStart))selected.fragmentStart=fragmentStart;
+  paint();
   if(moved)inspector.refreshSelection();
 }
 
 function samePoint(a,b) { return a.measureId===b.measureId && a.index===b.index; }
-function onStaffSelect(measureId,index) {
+function onStaffSelect(measureId,index,fragmentStart) {
   if(mode==='link'){finishBarLink(measureId);return;}
-  if(mode!=='tie' && mode!=='slur'){select(measureId,index);return;}
+  if(mode!=='tie' && mode!=='slur'){select(measureId,index,fragmentStart);return;}
   // An endpoint click belongs to the connection tool for the entire pointer gesture.
   staff.cancelDrag();
   const bars=detail.score.measures;
@@ -236,6 +265,7 @@ function applyDetail(next,{newSession=false}={}) {
 function edit(operation,{explicitSpanEdit=false}={}) {
   if(!detail||lock||conflicted)return;
   const snapshot={score:clone(detail.score),selection:{...selected}};
+  let removedBreaks=0;
   try {
     operation(detail.score);
     const invalid=isValidMusic(detail.score);
@@ -250,13 +280,17 @@ function edit(operation,{explicitSpanEdit=false}={}) {
       throw Error(target.label+' has a chord outside this meter. Move or remove the chord first.');
     }
     pruneSpans(detail.score);
+    removedBreaks=pruneContinuations(detail.score);
   } catch(err) {
     detail.score=snapshot.score;selected=snapshot.selection;paint();notice(err.message);return;
   }
   if(JSON.stringify(snapshot.score)===JSON.stringify(detail.score)){paint();return;}
   undoStack.push(snapshot);if(undoStack.length>80)undoStack.shift();
   const removed=(snapshot.score.spans?.length||0)-(detail.score.spans?.length||0);
-  if(removed>0 && !explicitSpanEdit)notice(removed===1?'A tie or slur lost its endpoint and was removed.':'Removed '+removed+' ties or slurs affected by this edit.');
+  const changes=[];
+  if(removed>0 && !explicitSpanEdit)changes.push(removed===1?'A tie or slur lost its endpoint and was removed.':'Removed '+removed+' ties or slurs affected by this edit.');
+  if(removedBreaks)changes.push('Removed '+removedBreaks+' line '+(removedBreaks===1?'break':'breaks')+' affected by this edit.');
+  if(changes.length)notice(changes.join(' '));
   if(!explicitSpanEdit && ['slur','tie','link'].includes(mode)) {
     mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');
   }
@@ -269,11 +303,12 @@ function history(backwards) {
   const source=backwards?undoStack:redoStack,destination=backwards?redoStack:undoStack;
   if(!source.length)return;
   destination.push({score:clone(detail.score),selection:{...selected}});
-  const previousMeasure=selected.measureId;
+  const previousSelection=selected;
   const old=source.pop();detail.score=old.score;selected=old.selection;
   if(spanStart || linkAnchor){mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');}
   scheduleSave();paint();inspector.refreshSelection();
-  if(previousMeasure!==selected.measureId)revealSelectedMeasure();
+  if(previousSelection.measureId!==selected.measureId || previousSelection.index!==selected.index ||
+      previousSelection.fragmentStart!==selected.fragmentStart)revealSelectedMeasure();
 }
 
 function scheduleSave() {
@@ -377,7 +412,8 @@ function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate,requireCh
   const generation=++modalGeneration;
   d.oncancel=event=>{if(requireChoice)event.preventDefault();};
   if(d.open)d.close();
-  content.innerHTML='<h2></h2>'+body;content.firstChild.textContent=title;
+  content.innerHTML='<h2 id="dialog-title"></h2>'+body;content.firstChild.textContent=title;
+  d.setAttribute('aria-labelledby','dialog-title');
   actions.replaceChildren();
   const back=document.createElement('button');back.type='button';back.className='btn';back.textContent=cancel;
   const yes=document.createElement('button');yes.type='submit';yes.className='btn primary';yes.textContent=ok;
@@ -392,7 +428,11 @@ function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate,requireCh
         yes.disabled=true;
         try {await validate(values);}
         catch(err) {
-          if(d.open && generation===modalGeneration){$('chord-error').textContent=err.message;yes.disabled=false;}
+          if(d.open && generation===modalGeneration){
+            const error=content.querySelector('[role="alert"]');
+            if(error)error.textContent=err.message;
+            yes.disabled=false;
+          }
           return;
         }
       }
@@ -466,6 +506,14 @@ function replacePitch(pitch) {
   if(selected.index<0){insertToken(pitch);return;}
   edit(()=>{const bar=currentBar();bar.tokens[selected.index]=pitch+':'+bar.tokens[selected.index].split(':')[1];});
 }
+function padForEntry(score,bar,index,fragmentStart,movedTicks=0) {
+  if(!fragmentStart || index!==bar.tokens.length)return index;
+  const written=boundaries(bar).at(-1)-movedTicks;
+  const {primary}=groupForBar(score,bar.id);
+  const padding=restsUntilFragment(primary,written,fragmentStart);
+  if(padding.length)spliceTokens(score,bar.id,index,0,...padding);
+  return index+padding.length;
+}
 function insertToken(pitch,hit=null) {
   edit(()=>{
     const bars=detail.score.measures;
@@ -474,11 +522,20 @@ function insertToken(pitch,hit=null) {
     // Dropping directly on a symbol replaces its pitch and keeps its duration.
     if(hit && hit.index>=0) {
       index=hit.index;bar.tokens[index]=pitch+':'+bar.tokens[index].split(':')[1];
-    } else spliceTokens(detail.score,bar.id,index,0,pitch+':'+nextDuration);
+    } else {
+      const start=hit?hit.fragmentStart:selected.fragmentStart;
+      if(!hit && selected.index<0 && start!==undefined) {
+        const stop=groupForBar(detail.score,bar.id).primary.systemBreaks?.find(cut=>cut>start);
+        const cutIndex=boundaries(bar).indexOf(stop);
+        if(cutIndex>=0)index=cutIndex;
+      }
+      index=padForEntry(detail.score,bar,index,start);
+      spliceTokens(detail.score,bar.id,index,0,pitch+':'+nextDuration);
+    }
     selected={measureId:bar.id,index};
   });
 }
-function placeToken(measureId,insertIndex,pitch,hitIndex=-1) {
+function placeToken(measureId,insertIndex,pitch,hitIndex=-1,fragmentStart) {
   edit(score=>{
     const bar=score.measures.find(candidate=>candidate.id===measureId);
     const occupied=bar.tokens[hitIndex], chosen=lengths[nextDuration];
@@ -500,13 +557,19 @@ function placeToken(measureId,insertIndex,pitch,hitIndex=-1) {
       bar.tokens[hitIndex]=pitch+':'+nextDuration;
       selected={measureId,index:hitIndex};
     } else {
+      insertIndex=padForEntry(score,bar,insertIndex,fragmentStart);
       spliceTokens(score,measureId,insertIndex,0,pitch+':'+nextDuration);
       selected={measureId,index:insertIndex};
     }
   });
 }
-function moveEvent(from,toMeasureId,boundary) {
+function moveEvent(from,toMeasureId,boundary,fragmentStart) {
   edit(score=>{
+    if(fragmentStart){
+      const target=score.measures.find(bar=>bar.id===toMeasureId);
+      const removedTicks=from.measureId===toMeasureId ? lengths[target.tokens[from.index].split(':')[1]] : 0;
+      boundary=padForEntry(score,target,boundary,fragmentStart,removedTicks);
+    }
     selected=moveToken(score,from,toMeasureId,boundary);
   });
 }
@@ -540,14 +603,39 @@ function addBar() {
   revealSelectedMeasure();
 }
 function revealSelectedMeasure() {
-  const targetId=selected.measureId;
-  // Wait for the new SVG layout, then expose the bar within the scrollable paper.
+  const {measureId,index,fragmentStart}=selected;
+  // Target the selected fragment even when the logical bar occupies several systems.
   requestAnimationFrame(()=>{
-    if(selected.measureId!==targetId)return;
-    const groups=$('staff').querySelectorAll('[data-system] g[data-measure-id]:not([data-note-index]):not([data-chord-at])');
-    const target=Array.from(groups).find(group=>group.dataset.measureId===targetId);
+    if(selected.measureId!==measureId || selected.index!==index || selected.fragmentStart!==fragmentStart)return;
+    const groups=Array.from($('staff').querySelectorAll('[data-system] > g[data-measure-id]')).filter(node=>node.dataset.measureId===measureId);
+    const target=index>=0 ? groups.find(node=>node.querySelector('[data-note-index="'+index+'"]')) :
+      groups.find(node=>Number(node.dataset.fragmentStart)===fragmentStart) || groups[0];
     target?.firstElementChild?.scrollIntoView({block:'nearest',inline:'nearest'});
   });
+}
+function toggleOpenEnd() {
+  edit(score=>{
+    const {primary}=groupForBar(score,selected.measureId);
+    if(primary.openEnd)delete primary.openEnd;
+    else primary.openEnd=true;
+  });
+  $('staff').focus({preventScroll:true});revealSelectedMeasure();
+}
+function changeContinuation() {
+  edit(score=>{
+    const bar=currentBar(), group=groupForBar(score,bar.id);
+    const action=continuationControl(group,bar,selected,score.beats*16/score.beat_type);
+    if(action.tick===undefined)throw Error(action.hint);
+    toggleContinuation(group.primary,action.tick);
+    if(!action.remove) {
+      const next=boundaries(bar).indexOf(action.tick);
+      selected=next>=0 && next<bar.tokens.length ? {measureId:bar.id,index:next} : {measureId:bar.id,index:-1,fragmentStart:action.tick};
+    } else if(selected.index<0){
+      const preceding=boundaries(bar).filter(tick=>tick<action.tick).length-1;
+      selected={measureId:bar.id,index:Math.min(bar.tokens.length-1,preceding)};
+    }
+  });
+  $('staff').focus({preventScroll:true});revealSelectedMeasure();
 }
 function addLine() {
   if(!detail || lock || conflicted)return;
@@ -556,14 +644,14 @@ function addLine() {
   const next=groups[slot+1];
   // A line break moves all voices together; retain the selected lane when present.
   const nextBar=next?.bars.find(candidate=>candidate.voice===bar.voice) || next?.primary;
-  if(next?.primary.newSystem) {
+  if(next && (next.primary.newSystem || groups[slot].primary.openEnd)) {
     // Reusing a line that is already present is a navigation action, not an edit.
     if(['tie','slur','link'].includes(mode))setMode('select');
     select(nextBar.id,-1);
   } else {
     edit(score=>{
       const destination=nextBar || insertSlot(score,bar);
-      groupForBar(score,destination.id).primary.newSystem=true;
+      if(!groups[slot].primary.openEnd)groupForBar(score,destination.id).primary.newSystem=true;
       selected={measureId:destination.id,index:-1};
     });
   }
@@ -572,13 +660,16 @@ function addLine() {
 }
 function joinLine() {
   if(!detail)return;
-  const {primary}=groupForBar(detail.score,currentBar().id);
-  if(!primary.newSystem)return;
-  edit(()=>{delete primary.newSystem;});
+  const groups=voiceGroups(detail.score), id=currentBar().startWith || currentBar().id;
+  const i=groups.findIndex(group=>group.primary.id===id);
+  if(i<1)return;
+  // Both a manual start and the preceding bar's open end can force this system break.
+  edit(()=>{delete groups[i].primary.newSystem;delete groups[i-1].primary.openEnd;});
   $('staff').focus({preventScroll:true});
   revealSelectedMeasure();
 }
 function removeEvent() {
+  if(selected.index<0 && selected.fragmentStart){changeContinuation();return;}
   edit(score=>{
     const bar=currentBar();
     if(selected.index>=0){spliceTokens(score,bar.id,selected.index,1);selected.index=Math.min(selected.index,bar.tokens.length-1);}
@@ -589,7 +680,13 @@ function removeEvent() {
   });
 }
 function selectNeighbor(direction) {
-  const bar=currentBar(), i=selected.index+direction;
+  const bar=currentBar();
+  let i=selected.index+direction;
+  if(selected.index<0 && selected.fragmentStart){
+    const next=boundaries(bar).findIndex(tick=>tick>=selected.fragmentStart);
+    const after=next<0?bar.tokens.length:next;
+    i=direction<0?after-1:after;
+  }
   if(i>=0 && i<bar.tokens.length){select(bar.id,i);return;}
   // Arrow through a part in score time. Link mode can also reach bars in other voices.
   const bars=detail.score.measures.filter(candidate=>mode==='link' || candidate.voice===bar.voice);
@@ -605,7 +702,8 @@ function selectVoice(direction) {
   // Keep the musical position when moving vertically between differently subdivided voices.
   const at=boundaries(bar)[selected.index], ticks=boundaries(destination);
   const index=selected.index<0 ? -1 : ticks.findIndex((tick,i)=>tick<=at && at<ticks[i+1]);
-  select(destination.id,index);revealSelectedMeasure();
+  const start=selected.fragmentStart ?? group.primary.systemBreaks?.filter(tick=>tick<=at).at(-1);
+  select(destination.id,index,start);revealSelectedMeasure();
 }
 function stepPitch(delta) {
   const pitch=currentBar().tokens[selected.index]?.split(':')[0];
@@ -788,11 +886,15 @@ $('undo').onclick=()=>history(true);$('redo').onclick=()=>history(false);
 $('play').onclick=()=>guard(togglePlayback);$('transpose').onclick=()=>guard(transpose);
 $('score-settings').onclick=()=>guard(scoreSettings);$('download').onclick=()=>guard(download);
 for(const [name,id] of Object.entries(modeButtons)) {
-  $(id).onclick=()=>{setMode(mode===name?'select':name);$('staff').focus({preventScroll:true});};
+  $(id).onclick=()=>toggleTool(name);
+}
+function toggleTool(name) {
+  setMode(mode===name?'select':name);
+  $('staff').focus({preventScroll:true});
 }
 function chordAtSelection() {
   const bar=currentBar();
-  const tick=bar.tokens.slice(0,Math.max(0,selected.index)).reduce((total,token)=>total+lengths[token.split(':')[1]],0);
+  const tick=selected.index<0 ? (selected.fragmentStart || 0) : boundaries(bar)[selected.index];
   return editChord(bar.id,tick);
 }
 $('chord-at-selection').onclick=()=>guard(chordAtSelection);
@@ -801,16 +903,30 @@ $('score-title').onchange=()=>{
   if(!title){paint();notice('A score needs a title.');return;}
   edit(s=>{s.title=title;});
 };
-$('duration').onchange=()=>{
-  nextDuration=$('duration').value;
-  if(mode==='note'||mode==='rest'){staff.setEntryDuration(nextDuration);return;}
-  if(selected.index>=0)edit(()=>{
-    const bar=currentBar();bar.tokens[selected.index]=bar.tokens[selected.index].split(':')[0]+':'+nextDuration;
-  });
-};
+function changeDuration(value) {
+  // Placement modes choose the next symbol. Selection edits the existing note or rest.
+  if(mode!=='note' && mode!=='rest' && selected.index>=0) {
+    const bar=currentBar(), token=bar.tokens[selected.index];
+    if(token.split(':')[1]!==value && !edit(()=>{
+      bar.tokens[selected.index]=token.split(':')[0]+':'+value;
+    })) {
+      paint();  // A full bar or a revision conflict keeps its previously written duration.
+      return;
+    }
+  }
+  nextDuration=value;
+  $('duration').value=value;staff.setEntryDuration(value);
+}
+$('duration').onchange=()=>changeDuration($('duration').value);
+function stepDuration(longer) {
+  // The dropdown orders the values from whole to sixteenth. Stop at either end.
+  const menu=$('duration'), option=menu.options[menu.selectedIndex+(longer?-1:1)];
+  if(option)changeDuration(option.value);
+}
 $('rest').onclick=()=>replacePitch('R');
 $('add-note').onclick=()=>insertToken(inKey('C',4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
 $('add-line').onclick=addLine;$('join-line').onclick=joinLine;
+$('open-line-end').onclick=toggleOpenEnd;$('continue-bar').onclick=changeContinuation;
 $('add-voice').onclick=createVoice;
 $('unlink-bar').onclick=()=>{
   edit(score=>{unlinkVoice(score,selected.measureId);});
@@ -838,15 +954,30 @@ $('staff').ondrop=event=>{
   if(hit)insertToken(kind==='rest'?'R':hit.pitch,hit);
 };
 $('zoom-in').onclick=()=>setZoom(zoom+20);$('zoom-out').onclick=()=>setZoom(zoom-20);
-$('shortcuts').onclick=()=>modal('Keyboard shortcuts','<p>Focus the staff. Use ← and → to select a note. ↑ and ↓ change pitch. Alt+← and Alt+→ move the note earlier or later. These moves can cross into an adjacent bar with room. Alt+↑ and Alt+↓ switch voices at the same barline.</p><p>A–G sets the pitch and R enters a rest. Delete removes the selection. Use Ctrl/Cmd+Z to undo or Ctrl/Cmd+Shift+Z to redo.</p><p>In Chord mode, press Enter to edit the chord on the selected beat. In Tie or Slur mode, use the arrows to select the second endpoint and Enter to connect. In Link bars mode, choose the second bar and press Enter to link it to the first. Esc returns to Select.</p>','Done','Close');
+$('shortcuts').onclick=()=>guard(()=>openShortcutSettings(modal,shortcutBindings,bindings=>{
+  applyShortcutBindings(writeShortcuts(undefined,bindings));
+}));
 document.addEventListener('keydown',e=>{
-  if(!detail||lock||$('dialog').open||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
+  if(!detail||lock||conflicted||e.defaultPrevented||e.isComposing||e.keyCode===229||$('dialog').open||
+     e.target.isContentEditable||e.target.closest?.('input,textarea,select,[role="textbox"]'))return;
   if(e.ctrlKey||e.metaKey) {
     if(e.key.toLowerCase()==='z'){e.preventDefault();history(!e.shiftKey);}
     if(e.key.toLowerCase()==='s'){e.preventDefault();guard(flush);}
     return;
   }
-  if(!$('staff').contains(e.target))return;
+  const onStaff=$('staff').contains(e.target), key=eventShortcutKey(e);
+  // Shift with a pitch letter (or R) keeps direct notation entry available even when remapped.
+  const directEntry=e.shiftKey && key && /^[a-gr]$/.test(key);
+  if(key && !directEntry && (e.target===document.body || $('score-editor').contains(e.target))) {
+    const action=Object.keys(shortcutBindings).find(name=>shortcutBindings[name]===key);
+    if(action) {
+      e.preventDefault();
+      if(action==='longer'||action==='shorter')stepDuration(action==='longer');
+      else if(!e.repeat)toggleTool(action);
+      return;
+    }
+  }
+  if(!onStaff)return;
   if(e.key==='Escape'){e.preventDefault();setMode('select');return;}
   if(e.key==='Enter' && mode==='link'){e.preventDefault();finishBarLink(selected.measureId);return;}
   if(e.key==='Enter' && mode==='chord'){e.preventDefault();guard(chordAtSelection);return;}
@@ -861,12 +992,12 @@ document.addEventListener('keydown',e=>{
     else stepPitch(e.key==='ArrowUp'?1:-1);
   }
   else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();removeEvent();}
-  else if(e.key.toUpperCase()==='R'){e.preventDefault();replacePitch('R');}
-  else if(/^[a-g]$/i.test(e.key)){
+  else if(directEntry && key==='r'){e.preventDefault();replacePitch('R');}
+  else if(key && /^[a-g]$/.test(key)){
     e.preventDefault();
     const previous=currentBar().tokens[Math.max(0,selected.index)]?.split(':')[0];
     const octave=previous&&previous!=='R'?Number(previous.at(-1)):4;
-    replacePitch(inKey(e.key.toUpperCase(),octave));
+    replacePitch(inKey(key.toUpperCase(),octave));
   }
 });
 window.addEventListener('beforeunload',event=>{

@@ -183,8 +183,6 @@ function measureLayout(measure, fifths) {
   const chords = [...(measure.chords || [])].sort((a, b) => a.at - b.at);
   const entries = [];
   let tick = 0;
-  let upper = -54;
-  let lower = 15;
   for (const [index, raw] of measure.tokens.entries()) {
     const token = parseToken(raw);
     if (!token) continue;
@@ -195,16 +193,37 @@ function measureLayout(measure, fifths) {
     entries.push({ ...token, index, at: tick, y, showAccidental });
     tick += BEATS[token.duration] * 4;
     if (token.letter) localAccidentals[scopedPitch] = token.accidental;
-    // Leave room for short stems on ledger lines without pushing ordinary systems apart.
-    upper = Math.min(upper, y - (y > -20 ? 35 : 8));
-    lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
   }
-
-  return { id: measure.id, voice: measure.voice || 1, entries, chords, upper, lower };
+  return { id: measure.id, voice: measure.voice || 1, entries, chords };
 }
 
-function columnLayout(group, score, barTicks, ordinal) {
+function groupColumns(group, score, barTicks, ordinal) {
+  // Accidentals and event indices belong to the whole musical bar. Only the ink
+  // and its hit boxes are divided between the printed lines.
   const members = group.bars.map(bar => measureLayout(bar, score.fifths || 0));
+  const edges = [0, ...(group.primary.systemBreaks || []), barTicks];
+  const cursors = members.map(() => ({ note: 0, chord: 0 }));
+  return edges.slice(1).map((end, i) => {
+    const start = edges[i];
+    const fragments = members.map((bar, n) => {
+      const cursor = cursors[n], firstIndex = cursor.note, firstChord = cursor.chord;
+      while (cursor.note < bar.entries.length && bar.entries[cursor.note].at < end) cursor.note++;
+      while (cursor.chord < bar.chords.length && bar.chords[cursor.chord].at < end) cursor.chord++;
+      const entries = bar.entries.slice(firstIndex, cursor.note);
+      let upper = -54, lower = 15;
+      for (const { y } of entries) {
+        upper = Math.min(upper, y - (y > -20 ? 35 : 8));
+        lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
+      }
+      return { id: bar.id, voice: bar.voice, allEntries: bar.entries, firstIndex, entries,
+        chords: bar.chords.slice(firstChord, cursor.chord), upper, lower };
+    });
+    return { ...columnLayout(fragments, start, end), id: group.primary.id, ordinal, start, end,
+      newSystem: start > 0 || Boolean(group.primary.newSystem), openEnd: end < barTicks || Boolean(group.primary.openEnd) };
+  });
+}
+
+function columnLayout(members, start, end) {
   const notesAt = new Map(), chordWidthAt = new Map();
   // One shared timeline accounts for the widest accidental or harmony in any voice.
   // Clicks, offbeat chords and noteheads all use the same positions on that timeline.
@@ -217,7 +236,7 @@ function columnLayout(group, score, barTicks, ordinal) {
       chordWidthAt.set(chord.at, Math.max(chordWidthAt.get(chord.at) || 0, width));
     }
   }
-  const ticks = [...new Set([0, ...notesAt.keys(), ...chordWidthAt.keys(), barTicks])].sort((a, b) => a - b);
+  const ticks = [...new Set([start, ...notesAt.keys(), ...chordWidthAt.keys(), end])].sort((a, b) => a - b);
   const anchors = [];
   let center = 21, lastChordRight = 0, lastNoteX = -40;
   for (const at of ticks) {
@@ -227,14 +246,13 @@ function columnLayout(group, score, barTicks, ordinal) {
     }
     if (notesAt.has(at)) center = Math.max(center, lastNoteX + 25 + (notesAt.get(at) ? 12 : 0));
     if (chordWidthAt.has(at)) center = Math.max(center, lastChordRight + 6);
-    if (at === 0 && notesAt.get(at)) center = Math.max(32, center);
+    if (at === start && notesAt.get(at)) center = Math.max(32, center);
     if (notesAt.has(at)) lastNoteX = center;
     if (chordWidthAt.has(at)) lastChordRight = center + chordWidthAt.get(at);
     anchors.push({ at, center });
   }
   const width = Math.max(108, center + 12, lastNoteX + 20, lastChordRight + 5);
-  return { id: group.primary.id, newSystem: Boolean(group.primary.newSystem), ordinal,
-    voices: new Map(members.map(bar => [bar.voice, bar])), anchors, width };
+  return { voices: new Map(members.map(bar => [bar.voice, bar])), anchors, width };
 }
 
 function ledgerLines(parent, x, baseline, step, color = INK) {
@@ -338,12 +356,13 @@ function interpolate(anchors, value, input, output) {
 }
 
 function timeAt(measure, x) {
-  return Math.max(0, Math.min(measure.barTicks - 1, Math.round(interpolate(measure.anchors, x, "x", "at"))));
+  return Math.max(measure.start, Math.min(measure.end - 1, Math.round(interpolate(measure.anchors, x, "x", "at"))));
 }
 
 function insertionX(measure, index) {
-  const before = measure.entries[index - 1];
-  const after = measure.entries[index];
+  const localIndex = index - measure.firstIndex;
+  const before = measure.entries[localIndex - 1];
+  const after = measure.entries[localIndex];
   if (before && after) return (before.x + after.x) / 2;
   if (after) return (measure.x + after.x) / 2;
   if (before) return (measure.right + before.x) / 2;
@@ -355,7 +374,7 @@ function drawChords(parent, measure, active) {
     // The soft guide is visible only while adding harmony. Each dot is a beat.
     const lane = shape(parent, "g", { "pointer-events": "none" });
     line(lane, measure.x + 3, measure.chordY + 4, measure.right - 4, measure.chordY + 4, "#dce1dc", 0.7);
-    for (let at = 0; at < measure.barTicks; at += measure.beatTicks) {
+    for (let at = Math.ceil(measure.start / measure.beatTicks) * measure.beatTicks; at < measure.end; at += measure.beatTicks) {
       shape(lane, "circle", { cx: interpolate(measure.anchors, at, "at", "x"), cy: measure.chordY + 4, r: 1.4, fill: "#82948a" });
     }
   }
@@ -386,13 +405,13 @@ function arcRibbon(parent, x1, y1, x2, y2, outer, direction, attributes) {
   shape(parent, "path", { ...attributes, fill: INK, d });
 }
 
-function drawSpans(parent, spans, byId, rows) {
+function drawSpans(parent, spans, fragments, rows) {
+  const containing = point => fragments.get(point.measureId)?.find(m => point.index >= m.firstIndex && point.index < m.firstIndex + m.entries.length);
   const group = shape(parent, "g", { "pointer-events": "none", "aria-label": "Ties and slurs" });
   spans.forEach((span, spanIndex) => {
-    const startMeasure = byId.get(span.start?.measureId);
-    const endMeasure = byId.get(span.end?.measureId);
-    const start = startMeasure?.entries[span.start?.index];
-    const end = endMeasure?.entries[span.end?.index];
+    const startMeasure = containing(span.start), endMeasure = containing(span.end);
+    const start = startMeasure?.entries[span.start.index - startMeasure.firstIndex];
+    const end = endMeasure?.entries[span.end.index - endMeasure.firstIndex];
     if (!start || !end || start.step === null || end.step === null) return;
     // Curves generally bow away from the stems. A tie sits close to the heads;
     // a slur encompasses the intervening phrase and clears its extreme pitches.
@@ -491,12 +510,16 @@ export class StaffEditor {
   }
 
   setEntryDuration(duration) {
-    if (BEATS[duration]) this.entryDuration = duration;
+    if (!BEATS[duration] || duration === this.entryDuration) return;
+    this.entryDuration = duration;
+    // Update the hovered note/rest even when the pointer stays still during a shortcut.
+    if (this.preview?.isConnected && this.previewHit) this.previewEntry(this.previewHit);
   }
 
   clearPreview() {
     this.preview?.remove();
     this.preview = null;
+    this.previewHit = null;
   }
 
   availableWidth() {
@@ -514,16 +537,17 @@ export class StaffEditor {
     const margin = 12;
     const beatTicks = 16 / score.beat_type;
     const barTicks = Math.max(1, Math.round(score.beats * beatTicks));
-    const columns = voiceGroups(score).map((group, i) => columnLayout(group, score, barTicks, i + 1));
+    const columns = voiceGroups(score).flatMap((group, i) => groupColumns(group, score, barTicks, i + 1));
     const hasSpans = Boolean(score.spans?.length);
-    const naturalWidth = Math.max(this.width, ...columns.map((col, i) => col.width + 2 * margin + headerWidth(score, i === 0)));
+    const naturalWidth = columns.reduce((width, column, i) =>
+      Math.max(width, column.width + 2 * margin + headerWidth(score, i === 0)), this.width);
     const systemWidth = naturalWidth - 2 * margin;
     const systems = [];
     let used = 0, current = [];
     for (const column of columns) {
       // Wrap whole columns so a linked pair can never land on different lines.
       const needsWrap = used + column.width + headerWidth(score, systems.length === 0) > systemWidth;
-      if (current.length && (column.newSystem || needsWrap)) {
+      if (current.length && (current.at(-1).openEnd || column.newSystem || needsWrap)) {
         systems.push(current);
         used = 0;
         current = [];
@@ -534,8 +558,10 @@ export class StaffEditor {
     if (current.length) systems.push(current);
     this.svg.replaceChildren();
     this.preview = null;
+    this.previewHit = null;
     this.layout = [];
     this.byId = new Map();
+    const fragments = new Map();
     const rows = [];
     let top = 7;
 
@@ -576,11 +602,15 @@ export class StaffEditor {
           const last = col === columns.at(-1);
           if (bar) {
             const measure = { ...bar, ordinal: col.ordinal, x: col.x, right: col.right, top, bottom, baseline,
-              anchors: col.anchors, barTicks, beatTicks, rowIndex, chordLane, chordY: top + 31,
+              anchors: col.anchors, start: col.start, end: col.end, openEnd: col.openEnd, beatTicks, rowIndex, chordLane, chordY: top + 31,
               entries: bar.entries.map(note => ({...note, x: col.onsets.get(note.at), y: note.y + baseline})) };
             this.drawMeasure(row, measure);
             lane.measures.push(measure);
-            this.byId.set(measure.id, measure);
+            if (!fragments.has(measure.id)) {
+              fragments.set(measure.id, []);
+              this.byId.set(measure.id, measure);
+            }
+            fragments.get(measure.id).push(measure);
             this.layout.push(measure);
           } else {
             // A missing voice is silent here. Display a bar rest without creating an editable bar.
@@ -588,21 +618,30 @@ export class StaffEditor {
               width: 12, height: 4, fill: "#64716e", "data-silent-voice": voice });
             shape(rest, "title").textContent = "Voice " + voice + " silent in bar " + col.ordinal;
           }
-          if (last) line(row, col.right - 4.5, baseline - 40, col.right - 4.5, baseline);
-          line(row, col.right, baseline - 40, col.right, baseline, INK, last ? 3 : 1.1);
+          if (!col.openEnd) {
+            // An open line runs to the page edge with no closing stroke on any staff.
+            const close = (x, width) => {
+              const stroke = line(row, x, baseline - 40, x, baseline, INK, width);
+              stroke.setAttribute("data-barline-for", col.id);
+              stroke.setAttribute("data-voice", voice);
+              stroke.setAttribute("data-fragment-start", col.start);
+            };
+            if (last) close(col.right - 4.5, 1);
+            close(col.right, last ? 3 : 1.1);
+          }
         }
         top = bottom + 17;
       }
-      // Only bars sharing a start receive a connecting stroke. This includes shared
-      // starts in the middle of a system, not just the first pair beside the clefs.
-      for (const col of system.filter(c => c.voices.size > 1)) {
+      // Draw a common start line only at a musical onset. A continuation begins
+      // another printed system without introducing a second barline.
+      for (const col of system.filter(c => c.start === 0 && c.voices.size > 1)) {
         const lastVoice = Math.max(...col.voices.keys());
         const start = line(row, col.x, lanes.get(1).baseline - 40, col.x, lanes.get(lastVoice).baseline, INK, 1.45);
         start.setAttribute("data-shared-start", col.id);
         start.setAttribute("pointer-events", "none");
       }
     });
-    if (hasSpans) drawSpans(this.svg, score.spans, this.byId, rows);
+    if (hasSpans) drawSpans(this.svg, score.spans, fragments, rows);
     if (this.sourceRanges?.length) this.markSourceRanges(this.sourceRanges);
     const h = Math.ceil(top);
     this.svg.setAttribute("viewBox", `0 0 ${naturalWidth} ${h}`);
@@ -613,16 +652,17 @@ export class StaffEditor {
 
   drawMeasure(row, measure) {
     const chosen = this.selection.measureId === measure.id;
-    const barSelected = chosen && this.selection.index < 0;
+    const barSelected = chosen && this.selection.index < 0 && (this.selection.fragmentStart || 0) === measure.start;
     const m = shape(row, "g", { "data-measure-id": measure.id, "data-voice": measure.voice,
-      "aria-label": `Bar ${measure.ordinal}, voice ${measure.voice}`,
+      "data-fragment-start": measure.start, "data-fragment-end": measure.end, "data-open-end": measure.openEnd,
+      "aria-label": `Bar ${measure.ordinal}, voice ${measure.voice}${measure.start ? ", continued" : ""}`,
       style: `cursor:${this.mode === "select" ? "pointer" : "crosshair"}` });
     shape(m, "rect", { x: measure.x, y: measure.top, width: measure.right - measure.x,
       height: measure.bottom - measure.top, fill: barSelected ? ACCENT : "none",
       "pointer-events": "all", opacity: barSelected ? 0.075 : 1 });
     const label = shape(m, "text", { x: measure.x + 4, y: measure.top + 10, fill: chosen ? ACCENT : "#78847f",
       "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
-    label.textContent = String(measure.ordinal);
+    label.textContent = measure.start ? `${measure.ordinal} (cont.)` : String(measure.ordinal);
     for (const entry of measure.entries) drawNote(m, entry, measure, chosen && this.selection.index === entry.index, this.mode);
     if (measure.chordLane) drawChords(m, measure, this.mode === "chord");
   }
@@ -639,7 +679,7 @@ export class StaffEditor {
     const letter = LETTERS[step % 7];
     const octave = Math.floor(step / 7);
     let accidental = signatureAccidentals(this.score.fifths || 0)[letter] || "";
-    for (const event of measure.entries) {
+    for (const event of measure.allEntries) {
       if (event.index >= index) break;
       if (event.step === step) accidental = event.accidental;
     }
@@ -656,8 +696,8 @@ export class StaffEditor {
     const slot = measure.entries.find(note => Math.abs(note.x - point.x) <= 12);
     const onEntry = slot && point.y >= Math.min(slot.y - 11, measure.baseline - 42) && point.y <= Math.max(slot.y + 12, measure.baseline + 6);
     const next = measure.entries.find(note => note.x > point.x);
-    const insertIndex = next ? next.index : measure.entries.length;
-    return { measureId: measure.id, index: onEntry ? slot.index : -1,
+    const insertIndex = next ? next.index : measure.firstIndex + measure.entries.length;
+    return { measureId: measure.id, fragment: measure, fragmentStart: measure.start, index: onEntry ? slot.index : -1,
       hitIndex: slot?.index ?? -1, insertIndex, at: timeAt(measure, point.x),
       pitch: this.pitchAt(point.y, measure, slot?.index ?? insertIndex) };
   }
@@ -669,8 +709,8 @@ export class StaffEditor {
     this.clearPreview();
     this.svg.focus({ preventScroll: true });
     const chord = event.target.closest("[data-chord-at]");
-    const measure = this.byId.get(hit.measureId);
-    const entry = measure.entries[hit.index];
+    const measure = hit.fragment;
+    const entry = measure.entries[hit.index - measure.firstIndex];
     const action = chord || this.mode === "chord" ? "chord" : this.mode;
     if (action !== "select" || entry) {
       this.drag = { action, measure, entry, pointerId: event.pointerId,
@@ -679,7 +719,7 @@ export class StaffEditor {
       this.svg.setPointerCapture(event.pointerId);
       event.preventDefault();
     }
-    if (action === "select") this.select(hit.measureId, hit.index, event);
+    if (action === "select") this.select(hit.measureId, hit.index, event, hit.fragmentStart);
     else this.previewEntry(hit);
   }
 
@@ -691,14 +731,15 @@ export class StaffEditor {
   previewEntry(hit) {
     this.clearPreview();
     if (!hit || this.mode === "select") return;
-    const measure = this.byId.get(hit.measureId);
+    const measure = hit.fragment;
+    this.previewHit = hit;
     this.preview = shape(this.svg, "g", { "pointer-events": "none", "data-entry-preview": this.mode });
     if (this.mode === "chord") {
       const x = interpolate(measure.anchors, hit.at, "at", "x");
       line(this.preview, x, measure.chordY + 1, x, measure.chordY + 8, ACCENT, 2);
       return;
     }
-    const slot = measure.entries[hit.hitIndex];
+    const slot = measure.entries[hit.hitIndex - measure.firstIndex];
     const x = slot?.x ?? insertionX(measure, hit.insertIndex);
     this.marker(measure, x);
     const duration = this.entryDuration;
@@ -740,7 +781,7 @@ export class StaffEditor {
     if (drag.axis === "move") {
       drag.drop = this.hitTest(event.clientX, event.clientY);
       if (drag.drop) {
-        const destination = this.byId.get(drag.drop.measureId);
+        const destination = drag.drop.fragment;
         this.marker(destination, insertionX(destination, drag.drop.insertIndex));
       }
       return;
@@ -765,12 +806,12 @@ export class StaffEditor {
     if (drag.action === "chord") {
       if (hit?.measureId === drag.measure.id) this.editChord?.(drag.measure.id, drag.chordAt);
     } else if (drag.action === "note" || drag.action === "rest") {
-      if (hit?.measureId === drag.measure.id) this.insert?.(hit.measureId, hit.insertIndex, drag.action === "rest" ? "R" : hit.pitch, hit.hitIndex);
+      if (hit?.measureId === drag.measure.id) this.insert?.(hit.measureId, hit.insertIndex, drag.action === "rest" ? "R" : hit.pitch, hit.hitIndex, hit.fragmentStart);
     } else if (drag.axis === "move" && hit) {
       const sameBar = hit.measureId === drag.measure.id;
       // The target index refers to the destination before removing the source.
       if (!sameBar || ![drag.entry.index, drag.entry.index + 1].includes(hit.insertIndex)) {
-        this.move?.(drag.measure.id, drag.entry.index, hit.measureId, hit.insertIndex);
+        this.move?.(drag.measure.id, drag.entry.index, hit.measureId, hit.insertIndex, hit.fragmentStart);
       }
     } else if (drag.axis === "pitch" && drag.pitch !== drag.entry.pitch) {
       this.repitch(drag.measure.id, drag.entry.index, drag.pitch);

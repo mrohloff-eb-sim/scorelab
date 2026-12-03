@@ -59,7 +59,7 @@ class Families:
         self.parents[max(left, right)] = min(left, right)
 
 
-def assemble(data_dir: Path, synthetic: Path, reviews: list[dict]):
+def assemble(data_dir: Path, synthetic: Path, reviews: list[dict], *, review_counts=None):
     """Return one row per non-conflicting crop, keeping held-out families out of fitting."""
     groups = Families()
     families_file = data_dir / "feedback" / "families.json"
@@ -123,12 +123,20 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict]):
         by_crop[row.pop("reader_hash")].append(row)
 
     rows, real_versions = [], set()
+    # These buckets count original region reviews. A reviewed crop contributes one
+    # unique image row even when several reviews agree on the same pixels.
+    counts = dict(region_reviews=len(reviews), merged_reviews=0, conflicting_reviews=0, unusable_reviews=0)
     for crop_hash, matches in sorted(by_crop.items()):
+        n_reviews = sum(row["reviewed"] for row in matches)
         if len({tuple(row["tokens"]) for row in matches}) != 1:
+            counts["conflicting_reviews"] += n_reviews
             continue  # Conflicting targets on identical pixels need a new review.
         # Older whole-bar reviews could be too narrow for CTC. They still link related
         # works and quarantine label conflicts, but must not abort an otherwise viable run.
         eligible = [row for row in matches if row["usable"]]
+        usable_reviews = sum(row["reviewed"] for row in eligible)
+        counts["unusable_reviews"] += n_reviews - usable_reviews
+        counts["merged_reviews"] += max(0, usable_reviews - 1)
         if not eligible:
             continue
         row = next((row for row in eligible if row["reviewed"]), eligible[0])
@@ -143,6 +151,8 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict]):
         rows.append(row)
         if row.pop("reviewed") and row["split"] == "train":
             real_versions.add(_digest([crop_hash, row["tokens"], row["group"]]))
+    if review_counts is not None:
+        review_counts.update(counts)
     return rows, real_versions
 
 

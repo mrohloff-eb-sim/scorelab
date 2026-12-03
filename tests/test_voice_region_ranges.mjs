@@ -1,12 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applySnippet, describeRange, matchPassages} from '../web/region-ranges.js';
+import {applySnippet, describeRange, matchPassages, sourceBarIndex} from '../web/region-ranges.js';
 
 const makeScore = () => ({measures:[
   {id:'p1',tokens:['C4:q']}, {id:'v1',voice:2,startWith:'p1',tokens:['F4:q']},
   {id:'p2',tokens:['D4:q']}, {id:'v2',voice:2,startWith:'p2',tokens:['G4:q']}
 ]});
 const whole = measure_id => ({measure_id,start:0,end:4});
+
+test('closing-barline defaults follow the shared group ending, including an empty continuation', () => {
+  const score=makeScore(), primary=score.measures[0];
+  primary.tokens=['C4:h'];
+  // Both voices finish at the same barline although the secondary voice ends its notes early.
+  assert.equal(sourceBarIndex(score).get('v1').closingTick,8);
+  primary.openEnd=true;
+  assert.equal(sourceBarIndex(score).get('p1').closingTick,null);
+  delete primary.openEnd;
+  primary.systemBreaks=[8];
+  assert.equal(sourceBarIndex(score).get('v1').closingTick,null);
+});
 
 test('both voices use the same bar number and scan suggestions follow their separate melodies',()=>{
   const score = makeScore();

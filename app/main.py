@@ -37,7 +37,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.6.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -343,6 +343,7 @@ def recognize(sid: str, body: Region):
 @app.post("/api/scores/{sid}/verify")
 def verify(sid: str, body: Confirmation):
     from research.feedback import record_example
+    from .mapping_ranges import suggested_closing_tick
     from .voices import bar_duration, measure_groups
     with store.connect(DATA, write=True) as db:
         row = store.current(db, sid)
@@ -363,17 +364,17 @@ def verify(sid: str, body: Confirmation):
         if any(not m["tokens"] for m in selected):
             raise HTTPException(422, "Transcribe the selected measures before verification.")
         tokens = []
-        for m in selected:
-            # A confirmed crop includes the final visible barline, as in synthetic training.
+        for m, group in zip(selected, selected_groups):
             tokens.extend(m["tokens"])
-            tokens.append("|")
+            if bar_duration(m) == suggested_closing_tick(group):
+                tokens.append("|")
         image = source_image(db, sid, body)
         marks = store.measure_marks(doc)
         from scanner.dataset import TOKEN_ID
-        # The scanner cannot label a harmony symbol or even a slur passing over this crop.
+        # This older review format requires a visible closing stroke for every whole bar.
+        # The range editor can record an open-ended crop and its exact observed barlines.
         eligible = (not any(marks[mid].annotated for mid in body.measure_ids)
-                    and all(bar_duration(group[voice]) == max(map(bar_duration, group.values()))
-                            for group in selected_groups[:-1])
+                    and tokens.count("|") == len(selected)
                     and all(token in TOKEN_ID for token in tokens))
         contributing = body.consent and eligible
         keep = (body.page_id, json.dumps(sorted(body.measure_ids))) if contributing else None

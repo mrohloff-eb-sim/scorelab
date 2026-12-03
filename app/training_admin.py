@@ -20,7 +20,7 @@ import uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from research.feedback import reviewed_count, reviewed_rows
+from research.feedback import reviewed_coverage, reviewed_rows
 
 
 class TrainingRequest(BaseModel):
@@ -123,8 +123,10 @@ def _snapshot(data, model, target, bundled):
             item = _job(row)
             active = row["checkpoint_hash"] == active_hash
             candidates.append({**item, "active": active, "can_activate": not (active or busy or configured)})
+    coverage = reviewed_coverage(data)
     return {"ml_available": find_spec("torch") is not None, "activation_pinned": configured, "model": {"source": source,
-            "version": active_hash[:12] if active_hash else None}, "eligible_reviews": reviewed_count(data),
+            "version": active_hash[:12] if active_hash else None}, "eligible_reviews": coverage["regions"],
+            "review_coverage": coverage,
             "job": _job(latest) if latest else None, "candidates": candidates}
 
 
@@ -200,14 +202,14 @@ def run_worker(data, job_id):
                     return
                 db.execute("UPDATE jobs SET status='running',stage='Preparing dataset' WHERE id=?", (job_id,))
             # Fit only training rows; validation picks the epoch and test stays outside the trainer.
-            rows, _ = assemble(data, _synthetic(data), reviewed_rows(data))
             counts = {name: 0 for name in ("train", "val", "test", "verified_train", "verified_val", "verified_test")}
+            rows, _ = assemble(data, _synthetic(data), reviewed_rows(data), review_counts=counts)
             manifest = folder / "train-val.jsonl"
             with manifest.open("w", encoding="utf-8") as fit, (folder / "held-out.jsonl").open("w", encoding="utf-8") as held:
                 for example in rows:
                     split = example["split"]
                     counts[split] += 1
-                    if example["source"] == "verified":
+                    if any(item.get("verified") is True for item in example.get("provenance", [])):
                         counts["verified_" + split] += 1
                     print(json.dumps(example, ensure_ascii=False), file=held if split == "test" else fit)
             if not counts["train"] or not counts["val"]:

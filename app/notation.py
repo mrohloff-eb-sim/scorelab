@@ -11,6 +11,7 @@ error so a scan can be reviewed or entered manually without losing information.
 from base64 import b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from fractions import Fraction
+import json
 import re
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
@@ -73,7 +74,7 @@ def validate_score(score) -> dict:
     leader = None
     last_voice = 1
     for number, bar in enumerate(score["measures"], 1):
-        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "voice", "startWith"} != {"id", "tokens"}:
+        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "openEnd", "systemBreaks", "voice", "startWith"} != {"id", "tokens"}:
             raise ValueError(f"Measure {number} needs an id and tokens.")
         bar_id = bar["id"]
         if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
@@ -113,10 +114,36 @@ def validate_score(score) -> dict:
                 raise ValueError("A line break belongs to the primary bar of a linked group.")
             # The first measure already starts a system. Persist only actual breaks.
             measure["newSystem"] = True
+        open_end = bar.get("openEnd", False)
+        if type(open_end) is not bool:
+            raise ValueError(f"Measure {number}: openEnd must be a boolean.")
+        breaks = bar.get("systemBreaks", [])
+        if (not isinstance(breaks, list) or
+                any(type(tick) is not int or not 0 < tick < capacity for tick in breaks) or
+                breaks != sorted(set(breaks))):
+            raise ValueError("Continuation points must be distinct sixteenth-note ticks in order inside the bar.")
+        if "startWith" in bar and (open_end or breaks):
+            raise ValueError("Open endings and continuation points belong to the primary bar of a linked group.")
+        if open_end:
+            measure["openEnd"] = True
+        if breaks:
+            measure["systemBreaks"] = list(breaks)
         chords = normalize_chords(bar.get("chords", []), capacity)
         if chords:
             measure["chords"] = chords
         measures.append(measure)
+    for group in measure_groups(measures):
+        breaks = group[1].get("systemBreaks")
+        if breaks:
+            for bar in group.values():
+                # Shorter parts may have already fallen silent at a continuation point.
+                ends = {0}
+                at = 0
+                for token in bar["tokens"]:
+                    at += DURATIONS[token.rsplit(":", 1)[1]]
+                    ends.add(at)
+                if any(tick < at and tick not in ends for tick in breaks):
+                    raise ValueError("A continuation must fall between notes or rests in every voice.")
     result = {"title": title, "fifths": fifths, "beats": beats, "beat_type": beat_type, "measures": measures}
     spans = normalize_spans(score.get("spans", []), measures)
     if spans:
@@ -217,13 +244,16 @@ def _write_attributes(measure, score):
     _child(clef, "line", 2)
 
 
-def _write_events(measure, bar, key_alters, span_marks, voice):
+def _write_events(measure, bar, key_alters, span_marks, voice, breaks):
     # A harmony offset from the measure start can also fall within a held
     # note or in a bar where no melody notes have yet been entered.
     for chord in bar.get("chords", []):
         write_harmony(measure, chord)
     previous = {}
+    tick = 0
     for index, event in enumerate(bar["tokens"]):
+        if tick in breaks:
+            ET.SubElement(measure, "print", {"new-system": "yes"})
         letter, accidental, octave, duration = _token(event)
         note = ET.SubElement(measure, "note")
         display = None
@@ -248,10 +278,14 @@ def _write_events(measure, bar, key_alters, span_marks, voice):
         if display is not None:
             _child(note, "accidental", display)
         span_marks.write_notations(note, bar["id"], index)
+        tick += DURATIONS[duration]
+    return tick
 
 
 VOICE_PREFIX = "scorelab-voice-"
 GAP_PREFIX = "scorelab-gap-"
+OPEN_WRAP_PREFIX = "scorelab-after-open-"
+PLANNED_BREAKS = "scorelab.planned-system-breaks.v1"
 
 
 def export_xml(score) -> str:
@@ -262,6 +296,18 @@ def export_xml(score) -> str:
     multipart = len(voices) > 1
     root = ET.Element("score-partwise", {"version": "4.0"})
     _child(ET.SubElement(root, "work"), "work-title", score["title"])
+    planned = {}
+    for group in groups:
+        if group[1].get("systemBreaks"):
+            duration = max(bar_duration(bar) for bar in group.values())
+            future = [tick for tick in group[1]["systemBreaks"] if tick > duration]
+            if future:
+                # There is no sounding XML position yet for breaks on blank future beats.
+                # Preserve those layout guides without advancing the part clocks.
+                planned[group[1]["id"]] = future
+    if planned:
+        misc = ET.SubElement(ET.SubElement(root, "identification"), "miscellaneous")
+        ET.SubElement(misc, "miscellaneous-field", {"name": PLANNED_BREAKS}).text = json.dumps(planned)
     part_list = ET.SubElement(root, "part-list")
     if multipart:
         group_start = ET.SubElement(part_list, "part-group", {"type": "start", "number": "1"})
@@ -281,6 +327,7 @@ def export_xml(score) -> str:
     capacity = score["beats"] * 16 // score["beat_type"]
     for number, group in enumerate(groups, 1):
         duration = max(bar_duration(bar) for bar in group.values())
+        breaks = group[1].get("systemBreaks", [])
         for voice, part in parts.items():
             bar = group.get(voice)
             # Every part has one timed measure per slot. The encoded id distinguishes
@@ -296,15 +343,26 @@ def export_xml(score) -> str:
             measure = ET.SubElement(part, "measure", attrs)
             if group[1].get("newSystem"):
                 ET.SubElement(measure, "print", {"new-system": "yes"})
+            elif number > 1 and groups[number - 2][1].get("openEnd"):
+                # Distinguish the wrap owned by the previous open end from an independent + Line.
+                ET.SubElement(measure, "print", {"new-system": "yes", "id": f"{OPEN_WRAP_PREFIX}{voice}-{number}"})
             if number == 1:
                 _write_attributes(measure, score)
             written = 0
             if bar is not None:
-                _write_events(measure, bar, key_alters, span_marks, voice if multipart else None)
-                written = bar_duration(bar)
+                written = _write_events(measure, bar, key_alters, span_marks, voice if multipart else None, breaks)
+            for tick in breaks:
+                if written <= tick <= duration:
+                    # In a short or absent voice, split the normal alignment padding at each break.
+                    if written < tick:
+                        _child(ET.SubElement(measure, "forward"), "duration", tick - written)
+                    ET.SubElement(measure, "print", {"new-system": "yes"})
+                    written = tick
             if written < duration:
                 # A trailing forward advances the part clock without inventing notes or rests.
                 _child(ET.SubElement(measure, "forward"), "duration", duration - written)
+            if group[1].get("openEnd"):
+                _child(ET.SubElement(measure, "barline", {"location": "right"}), "bar-style", "none")
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode()
 
@@ -473,6 +531,8 @@ def _read_part(part, voice):
         events = []
         chords = []
         new_system = False
+        open_end = False
+        breaks = set()
         padded = False
         cursor = 0  # Absolute sixteenths from this barline, regardless of XML divisions.
         try:
@@ -509,15 +569,21 @@ def _read_part(part, voice):
                         raise ValueError("MusicXML system and page break attributes must be yes or no.")
                     if "yes" in flags:
                         if cursor:
-                            raise ValueError("Only system breaks at the start of a measure are supported.")
-                        new_system = True
+                            # The MusicXML cursor is still inside this same logical measure.
+                            breaks.add(cursor)
+                        elif not (measures and measures[-1].get("openEnd") and
+                                  item.get("id") == f"{OPEN_WRAP_PREFIX}{voice}-{index}"):
+                            new_system = True
                 elif item.tag == "barline":
                     # Decorative bar styles may be regenerated, repeat/ending
                     # information changes performance and must be preserved.
                     _allowed(item, {"bar-style"})
+                    if item.get("location", "right") == "right" and _text(item, "bar-style", False) == "none":
+                        open_end = True
         except ValueError as exc:
             raise ValueError(f"Measure {index}: {exc}") from exc
-        measures.append({"id": bar_id, "tokens": events, "chords": chords, "newSystem": new_system})
+        measures.append({"id": bar_id, "tokens": events, "chords": chords, "newSystem": new_system,
+                         "openEnd": open_end, "systemBreaks": sorted(breaks)})
         endings.append(cursor)
     signature = {name: state[name] for name in ("fifths", "beats", "beat_type")}
     return measures, endings, signature, span_marks.finish()
@@ -556,16 +622,31 @@ def import_xml(data: bytes) -> dict:
         signature = settings
         spans.extend(marks)
 
+    planned_field = root.find(f"identification/miscellaneous/miscellaneous-field[@name='{PLANNED_BREAKS}']")
+    try:
+        planned = json.loads(planned_field.text or "{}") if planned_field is not None else {}
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid planned system breaks in MusicXML layout metadata.") from exc
+    if not isinstance(planned, dict) or any(
+        not isinstance(ticks, list) or any(type(tick) is not int for tick in ticks) for ticks in planned.values()
+    ):
+        raise ValueError("Invalid planned system breaks in MusicXML layout metadata.")
     measures = []
     for index, primary in enumerate(bars_by_voice[0][1]):
         slot = []
         end = 0
+        breaks = set(planned.get(primary["id"], []))
+        new_system = False
+        open_end = False
         for voice, bars, endings in bars_by_voice:
             bar = bars[index]
             end = max(end, endings[index])
-            # A system break on any visible part starts the whole linked group.
+            # Collect layout from every part before placing it once on the primary bar.
             if bar.pop("newSystem", False):
-                primary["newSystem"] = True
+                new_system = True
+            if bar.pop("openEnd", False):
+                open_end = True
+            breaks.update(bar.pop("systemBreaks", []))
             is_gap = native and bar["id"] == f"{GAP_PREFIX}{voice}-{index + 1}" and (
                 parts[VOICE_PREFIX + str(voice)][index].get("id") == bar["id"])
             if is_gap:
@@ -577,6 +658,12 @@ def import_xml(data: bytes) -> dict:
             slot.append(bar)
         if end > max(bar_duration(bar) for bar in slot):
             raise ValueError("Use written rests to preserve silence after the last event in every voice.")
+        if new_system:
+            primary["newSystem"] = True
+        if open_end:
+            primary["openEnd"] = True
+        if breaks:
+            primary["systemBreaks"] = sorted(breaks)
         measures.extend(slot)
     title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
     return validate_score({"title": title, **signature, "measures": measures, "spans": spans})

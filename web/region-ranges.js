@@ -19,9 +19,14 @@ export function sourceBarIndex(score) {
   const polyphonic = groups.some(group => group.bars.length > 1);
   const index = new Map();
   groups.forEach((group, i) => {
+    // The source reviewer can override the editor's visible ending. A shorter voice,
+    // an open line, or a pending continuation does not imply a barline after its last note.
+    const end = Math.max(...group.bars.map(bar => boundaries(bar).at(-1)));
+    const continues = group.primary.systemBreaks?.some(tick => tick >= end);
+    const closingTick = !end || group.primary.openEnd || continues ? null : end;
     for (const bar of group.bars) {
       const label = 'Bar '+(i+1)+(polyphonic ? ' · Voice '+(bar.voice ?? 1) : '');
-      index.set(bar.id, {bar,label});
+      index.set(bar.id, {bar,label,closingTick});
     }
   });
   return index;

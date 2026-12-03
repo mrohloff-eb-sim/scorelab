@@ -224,3 +224,30 @@ def reviewed_count(data_dir):
         """).fetchone()[0]
     finally:
         conn.close()
+
+
+def reviewed_coverage(data_dir):
+    """Count current contributions, distinct written bars and scores before assembling a run."""
+    conn = _open_store(data_dir)
+    try:
+        # A bar can span multiple crops. Group the small ID lists in SQLite and keep
+        # only one score's bar IDs in memory; no crop pixels or labels are needed.
+        groups = conn.execute("""
+            SELECT score_id, measures, count(*) AS regions FROM (
+                SELECT score_id, measures FROM examples WHERE tokens != '[]'
+                UNION ALL SELECT score_id, measures FROM snippets
+            ) GROUP BY score_id, measures ORDER BY score_id
+        """)
+        previous_score, seen = None, set()
+        regions = bars = scores = 0
+        for row in groups:
+            if row["score_id"] != previous_score:
+                bars += len(seen)
+                seen.clear()
+                previous_score = row["score_id"]
+                scores += 1
+            regions += row["regions"]
+            seen.update(json.loads(row["measures"]))
+        return {"regions": regions, "bars": bars + len(seen), "scores": scores}
+    finally:
+        conn.close()

@@ -36,3 +36,16 @@ dialog{border:1px solid var(--line);border-radius:12px;max-width:min(420px,95vw)
 .link-options:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:0 0 12px; }
 .link-options label { display:inline-flex; gap:6px; align-items:center; font-size:12px; }
 .link-options select { color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:4px; padding:4px; max-width:100%; }
+
+/* Keyboard bindings are edited together so two commands can exchange keys. */
+#shortcuts { margin-inline-start: auto; }
+.shortcut-fields { margin: 14px 0 10px; }
+.shortcut-row { display: grid; grid-template-columns: minmax(0, 1fr) 4rem; align-items: center; gap: 12px; padding: 5px 0; }
+.shortcut-row label { margin: 0; }
+.shortcut-row input { text-align: center; font: 600 15px/1.2 ui-monospace, monospace; }
+#shortcut-error:empty { margin: 0; }
+.shortcut-help { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; }
+.shortcut-help summary { cursor: pointer; font-weight: 600; }
+.shortcut-help dt { font-weight: 600; margin-top: 8px; }
+.shortcut-help dd { margin: 2px 0 0; color: var(--muted); }
+.shortcut-help kbd { font: 600 .95em ui-monospace, monospace; }

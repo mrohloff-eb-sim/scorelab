@@ -48,10 +48,9 @@ class NotationTests(TestCase):
         imported = import_xml(serialize(root))
         self.assertEqual(imported, score)
         self.assertEqual(ET.fromstring(export_xml(imported)).findall(".//print")[0].attrib, {"new-system": "yes"})
-        # A break within a held phrase cannot be encoded as a before-bar flag.
+        # A print after this quarter note continues the same unfinished bar on a new line.
         third.append(ET.fromstring('<print new-system="yes"/>'))
-        with self.assertRaisesRegex(ValueError, "start of a measure"):
-            import_xml(serialize(root))
+        self.assertEqual(import_xml(serialize(root))["measures"][2]["systemBreaks"], [4])
 
     def test_partial_bars_and_roundtrip_keep_editable_data(self):
         # The opening bar is an anacrusis. A title can contain XML punctuation.

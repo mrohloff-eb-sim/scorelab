@@ -40,10 +40,18 @@ function report(error) {
 }
 
 function countsText(counts) {
-  // The number of eligible reviews can exceed the final number of unique training crops.
-  return [
+  // Older saved jobs have the split totals only. Keep those runs readable too.
+  const splits = [
     ["Train", "train"], ["Validation", "val"], ["Test", "test"],
   ].map(([label, key]) => `${label}: ${counts[key]} (${counts["verified_" + key]} reviewed)`).join(" · ");
+  if (!Number.isInteger(counts.region_reviews)) return splits;
+  const unique = counts.verified_train + counts.verified_val + counts.verified_test;
+  const reasons = [[counts.merged_reviews, "duplicate"], [counts.conflicting_reviews, "conflicting"],
+    [counts.unusable_reviews, "unusable"]].filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+  const difference = reasons.length ? ` (${reasons.join(", ")})` : "";
+  const heldOut = unique > 0 && counts.verified_train === 0
+    ? " All reviewed images in this run were assigned to validation or testing." : "";
+  return `${counts.region_reviews} region ${counts.region_reviews === 1 ? "review" : "reviews"} in this run produced ${unique} unique reviewed ${unique === 1 ? "image" : "images"}${difference}. ${splits}.${heldOut}`;
 }
 
 function make(tag, label, className) {
@@ -118,6 +126,9 @@ function render() {
   byId("model-pin").hidden = !state.activation_pinned;
   setText(byId("model-version"), model.version || "");
   setText(byId("review-count"), String(state.eligible_reviews));
+  const coverage = state.review_coverage;
+  byId("review-coverage-row").hidden = !coverage;
+  if (coverage) setText(byId("review-coverage"), `${coverage.bars} across ${coverage.scores} ${coverage.scores === 1 ? "score" : "scores"}`);
 
   byId("job").hidden = !job;
   if (job) {

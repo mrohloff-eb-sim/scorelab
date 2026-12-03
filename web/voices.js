@@ -34,6 +34,11 @@ function insertLinked(score, primary, bar, lane) {
   let i = score.measures.indexOf(primary) + 1;
   while (score.measures[i]?.startWith === primary.id && score.measures[i].voice < lane) i++;
   delete bar.newSystem;
+  // Linked staves share their layout. The editor checks merged cuts against all voices.
+  if(bar.openEnd)primary.openEnd=true;
+  if(bar.systemBreaks)primary.systemBreaks=[...new Set([...(primary.systemBreaks || []),...bar.systemBreaks])].sort((a,b)=>a-b);
+  delete bar.openEnd;
+  delete bar.systemBreaks;
   bar.startWith = primary.id;
   bar.voice = lane;
   score.measures.splice(i, 0, bar);

@@ -133,6 +133,24 @@ class RegionMappingTests(unittest.TestCase):
         self.assertTrue(response.json()["mapping"]["verified"], response.text)
         self.assertEqual([r["mapping_id"] for r in reviewed_rows(self.root)], [without_line["id"]])
 
+    def test_open_ending_uses_observed_barline_for_snippets_and_legacy_review(self):
+        self.doc["measures"][0]["openEnd"] = True
+        edited = self.client.put(self.url, json={"score": self.doc, "revision": 1})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        old = {"page_id": self.page["id"], "box": self.box, "revision": 2,
+               "measure_ids": self.ids[:1], "consent": True}
+        legacy = self.client.post(self.url + "/verify", json=old)
+        self.assertTrue(legacy.json()["did_verify"], legacy.text)
+        self.assertFalse(legacy.json()["saved"])
+        self.assertFalse(legacy.json()["training_eligible"])
+        self.assertEqual(reviewed_rows(self.root), [])
+        # The range editor can train from the same printed notes without adding a stroke.
+        fragment = self.part(0, 8, 16)
+        mapped = self.create(self.body(fragment, revision_id=2))
+        self.assertFalse(mapped["ranges"][0]["barline"])
+        row, = reviewed_rows(self.root)
+        self.assertEqual(json.loads(row["tokens"]), ["G4:q", "E4:q"])
+
     def test_legacy_migration_preserves_exact_crop_and_retracts_original_on_upgrade(self):
         # Model a v0.3 workspace by retaining the old review and removing only the new schema.
         old = {"page_id": self.page["id"], "box": self.box, "revision": 1,
