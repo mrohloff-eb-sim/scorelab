@@ -4,11 +4,12 @@ import hashlib
 import json
 
 from app.notation import DURATIONS
+from app.voices import bar_duration, measure_groups
 from scanner.dataset import HEIGHT, HORIZONTAL_STRIDE, MAX_STAFF_WIDTH, MIN_STAFF_HEIGHT, TOKEN_ID, required_ctc_steps
 
 
 def _boundaries(bar):
-    # The score is monophonic, so each event starts where its predecessor ends.
+    # Events in one voice begin where that voice's preceding event ends.
     ticks = [0]
     for event in bar["tokens"]:
         ticks.append(ticks[-1] + DURATIONS[event.split(":")[-1]])
@@ -21,6 +22,8 @@ def describe_ranges(document, ranges):
         raise ValueError("Select at least one bar or part of a bar.")
     bars = document["measures"]
     order = {bar["id"]: i for i, bar in enumerate(bars)}
+    groups = measure_groups(bars)
+    slot = {bar["id"]: i for i, group in enumerate(groups) for bar in group.values()}
     bounds = {}
     segments, output_ranges, tokens, chords = [], [], [], []
     has_gap = False
@@ -47,7 +50,9 @@ def describe_ranges(document, ranges):
             if index < prev_index or (index == prev_index and (start < prev_end or not bar["tokens"])):
                 raise ValueError("Order ranges by their place in the score and avoid repeating events within one region.")
             contiguous = ((index == prev_index and start == prev_end) or
-                          (index == prev_index + 1 and prev_end == bounds[prev_mid][-1] and start == 0))
+                          (bar.get("voice", 1) == bars[prev_index].get("voice", 1)
+                           and slot[mid] == slot[prev_mid] + 1 and start == 0
+                           and prev_end == max(bar_duration(member) for member in groups[slot[prev_mid]].values())))
             has_gap = has_gap or not contiguous
         segments.append((index, mid, start, end))
         output_ranges.append({"measure_id": mid, "start": start, "end": end, "barline": barline})
@@ -72,14 +77,23 @@ def describe_ranges(document, ranges):
         begin = (order[first["measure_id"]], first["at"])
         finish = (order[last["measure_id"]], last["at"])
         # A slur may run across the crop without either endpoint lying in it.
-        if any(begin < (i, end) and finish >= (i, start) for i, _, start, end in segments):
+        voice = bars[begin[0]].get("voice", 1)
+        if any(bars[i].get("voice", 1) == voice and begin < (i, end) and finish >= (i, start)
+               for i, _, start, end in segments):
             spans.append({"kind": span["kind"], "start": first, "end": last})
 
     annotations = {"fifths": document["fifths"], "beats": document["beats"],
                    "beat_type": document["beat_type"], "chords": chords, "spans": spans}
+    voices = {mid: bars[index].get("voice", 1) for index, mid, _, _ in segments}
+    if any(voice != 1 for voice in voices.values()):
+        # Officially reviewed secondary parts carry their voice provenance in the manifest.
+        # Existing primary-only labels keep their original fingerprints across an upgrade.
+        annotations["voices"] = voices
     reason = None
     if has_empty:
         reason = "Transcribe the empty bar before using this mapping for training."
+    elif len(set(voices.values())) > 1:
+        reason = "The melody reader needs one voice per training crop."
     elif has_gap:
         reason = "The melody reader needs one continuous passage per crop."
     elif any(token not in TOKEN_ID for token in tokens):

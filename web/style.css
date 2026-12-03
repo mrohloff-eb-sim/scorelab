@@ -31,3 +31,8 @@ dialog{border:1px solid var(--line);border-radius:12px;max-width:min(420px,95vw)
   .score-row { flex: 0 0 auto; max-width: 220px; }
   #empty-library { grid-column: 1 / -1; }
 }
+
+/* The target and lane pickers keep linking accessible without a precise staff click. */
+.link-options:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:0 0 12px; }
+.link-options label { display:inline-flex; gap:6px; align-items:center; font-size:12px; }
+.link-options select { color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:4px; padding:4px; max-width:100%; }

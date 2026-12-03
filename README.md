@@ -47,6 +47,8 @@ Select a saved region to highlight its notes, or select a note to find its sourc
 
 ## Entering and moving notation
 
+- To play two existing bars together, select the bar that sets the start, choose **Link bars**, then click the other bar. They appear on separate staves with a common vertical barline. **Add voice** creates an empty bar at the selected start for a new melody. **Unlink bar** returns a secondary bar to a separate position in the sequence. **Undo** restores the previous arrangement.
+- Each linked bar has its own notes, rests, chords and source regions. Playback starts all voices in a group together. If one finishes early, it stays silent until the longest voice finishes and the next group starts. A tie can continue into the next bar of the same voice when the two notes meet in time.
 - To start a new staff line, select the last bar you want on the current line and choose **+ Line**. The next bar moves to the start of the new line. At the end of the score, this creates an empty bar for new notes. Select the first bar of a manually started line and choose **Join previous line** to remove the break.
 - Switch on **Place notes**, choose a duration, and click the desired staff line or space. Continue clicking to write more notes. **Esc** returns to **Select**.
 - In **Select**, drag a note sideways to change its position in the musical sequence or vertically to change its pitch. Hold **Alt** and press **←** or **→** to move the selected event one position at a time. Moving into another bar requires room in that bar.
@@ -59,12 +61,12 @@ Select a saved region to highlight its notes, or select a note to find its sourc
 | Area | Implemented scope |
 |---|---|
 | Input and source review | Multipage PDF and single-frame PNG, JPEG, TIFF, BMP and WebP. Page replacement, reordering, automatic five-line staff location and hand-drawn crops. Images retain their original upload plus a normalized preview. |
-| Editor | Single treble-clef melody, notes and rests, chord symbols, ties, phrase slurs, whole to sixteenth durations, measure editing, one key and one time signature, autosave with revision conflicts, playback, import of plain/compressed MusicXML and plain MusicXML export. |
-| Score interchange | Keeps title, spelled events and their durations, chord symbols and their positions, ties, slurs, measures, meter and key. Manual staff-line breaks are preserved. Other spacing and beaming are regenerated. Unsupported musical notation such as polyphonic voices, stacked chord notes, lyrics, tuplets or mid-score key changes is rejected on import. |
+| Editor | Synchronized treble-clef staves with one melodic line per voice, notes and rests, chord symbols, ties and slurs, whole to sixteenth durations, one key and time signature, autosave with revision conflicts, and simultaneous playback. |
+| Score interchange | Plain and compressed MusicXML import, plain MusicXML export. Linked voices export as synchronized parts with grouped barlines. ScoreLab preserves their bar links, notes, chord symbols, ties, slurs, key, meter and manual system breaks through export and reimport. Stacked chord notes, lyrics, tuplets and mid-score key changes remain outside the editor's notation model. |
 | Scanner | Staff-level convolutional encoder, bidirectional LSTM, CTC decoding and rule-based page layout. The bundled weights learned natural pitches C4–A5, rests, eighth/quarter/half durations and barlines from generated examples. Sharps/flats exist in the training vocabulary for future labeled data. |
 | Research | Reproducible synthetic datasets, opt-in verified real crops, grouped splits, versioned candidate models and controlled comparisons. Real-photo and handwriting accuracy still needs measurement. |
 
-The bundled scanner reads a single melody. Enter chord symbols, ties and slurs in the editor. Reviewed snippets retain those markings as structured annotations alongside the melody tokens. The current model predicts pitches, rests, durations and visible barlines. This release serves one local user.
+To scan a multi-voice page, draw a region around one staff, map it to its voice, then repeat for the other staff. The bundled scanner reads one melodic line per crop. Enter chord symbols, ties and slurs in the editor. Reviewed snippets retain those markings as structured annotations alongside the melody tokens. This release serves one local user.
 
 ## Train your own scanner
 

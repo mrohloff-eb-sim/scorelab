@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from xml.etree import ElementTree as ET
+from .voices import bar_duration, measure_groups
 
 
 def _position(ref, order, measures):
@@ -18,9 +19,9 @@ def _position(ref, order, measures):
     return bar, index
 
 
-def _number_slurs(spans, order):
+def _number_slurs(spans, order, measures):
     """Reuse the lowest free MusicXML number as soon as its previous slur ends."""
-    active = {}
+    by_voice = defaultdict(dict)
     numbered = []
     for span in spans:
         if span["kind"] == "tie":
@@ -28,7 +29,10 @@ def _number_slurs(spans, order):
             continue
         start, end = span["start"], span["end"]
         position = order[start["measureId"]], start["index"]
-        active = {number: stop for number, stop in active.items() if stop > position}
+        voice = measures[position[0]].get("voice", 1)
+        # Each MusicXML part numbers its overlapping slurs independently.
+        active = {number: stop for number, stop in by_voice[voice].items() if stop > position}
+        by_voice[voice] = active
         number = next((candidate for candidate in range(1, 17) if candidate not in active), None)
         if number is None:
             raise ValueError("MusicXML supports up to 16 simultaneous slurs.")
@@ -42,6 +46,11 @@ def normalize_spans(value, measures):
     if not isinstance(value, list):
         raise ValueError("Score spans must be a list.")
     order = {bar["id"]: index for index, bar in enumerate(measures)}
+    slot = {}
+    durations = []
+    for index, group in enumerate(measure_groups(measures)):
+        durations.append(max(bar_duration(bar) for bar in group.values()))
+        slot.update((bar["id"], index) for bar in group.values())
     spans = {}
     for span in value:
         if not isinstance(span, dict) or set(span) != {"kind", "start", "end"} or span["kind"] not in ("slur", "tie"):
@@ -51,11 +60,17 @@ def normalize_spans(value, measures):
         end = _position(span["end"], order, measures)
         if start >= end:
             raise ValueError("A span must end after it starts.")
+        a, i = start
+        b, j = end
+        if measures[a].get("voice", 1) != measures[b].get("voice", 1):
+            raise ValueError("Connect notes belonging to the same voice.")
         if kind == "tie":
-            a, i = start
-            b, j = end
             first, last = measures[a]["tokens"], measures[b]["tokens"]
-            adjacent = (a == b and j == i + 1) or (b == a + 1 and i == len(first) - 1 and j == 0)
+            start_slot, end_slot = slot[measures[a]["id"]], slot[measures[b]["id"]]
+            # A shorter voice falls silent while its partner finishes the bar.
+            adjacent = (a == b and j == i + 1) or (
+                end_slot == start_slot + 1 and i == len(first) - 1 and j == 0
+                and bar_duration(measures[a]) == durations[start_slot])
             if not adjacent or first[i].partition(":")[0] != last[j].partition(":")[0]:
                 raise ValueError("Ties connect consecutive notes with the same spelled pitch and octave.")
         key = (start, end, kind)
@@ -64,7 +79,7 @@ def normalize_spans(value, measures):
         spans[key] = {"kind": kind, "start": dict(span["start"]), "end": dict(span["end"])}
     result = [spans[key] for key in sorted(spans)]
     # Fail at edit time if the document could not subsequently be exported.
-    _number_slurs(result, order)
+    _number_slurs(result, order, measures)
     return result
 
 
@@ -74,7 +89,7 @@ class SpanExporter:
     def __init__(self, spans, measures):
         self.by_note = defaultdict(list)
         order = {bar["id"]: i for i, bar in enumerate(measures)}
-        for span, number in _number_slurs(spans, order):
+        for span, number in _number_slurs(spans, order, measures):
             for point, mark in (("start", "start"), ("end", "stop")):
                 ref = span[point]
                 self.by_note[ref["measureId"], ref["index"]].append((span["kind"], mark, number))

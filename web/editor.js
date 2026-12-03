@@ -1,7 +1,8 @@
 import { StaffEditor } from './notation.js';
 import { SourcePanel } from './sources.js';
-import { applySnippet, boundaries } from './region-ranges.js';
-import { dropSpansForMeasures, moveToken, playbackEvents, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
+import { applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
+import { addVoice, groupForBar, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
+import { dropSpansForMeasures, moveToken, playbackTimeline, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
 const $ = id => document.getElementById(id);
@@ -14,7 +15,7 @@ const freshId = () => 'm-'+(globalThis.crypto?.randomUUID?.() || Date.now().toSt
 let detail=null, library=[], selected={measureId:null,index:-1}, undoStack=[], redoStack=[];
 let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false;
 let changeId=0, zoom=100, toastTimer, nextDuration='q', audio=null, stopTimer=null;
-let mode='select', spanStart=null, modalGeneration=0;
+let mode='select', spanStart=null, linkAnchor=null, modalGeneration=0;
 const staff = new StaffEditor($('staff'), {
   select: (measureId,index)=>onStaffSelect(measureId,index),
   repitch: (measureId,index,pitch)=>{if(mode==='select'){select(measureId,index);replacePitch(pitch);}},
@@ -52,18 +53,21 @@ function isValidMusic(score) {
 }
 function setStatus(text) {$('save-status').textContent=text;}
 
-const modeButtons = {select:'select-tool',note:'entry-notes',rest:'entry-rests',chord:'chord-tool',tie:'tie-tool',slur:'slur-tool'};
+const modeButtons = {select:'select-tool',note:'entry-notes',rest:'entry-rests',chord:'chord-tool',tie:'tie-tool',slur:'slur-tool',link:'link-bars'};
 function setMode(next) {
   mode=next;
   spanStart=null;
+  // Keep the first bar fixed while the user moves to a second bar with the keyboard.
+  linkAnchor=next==='link' ? groupForBar(detail.score,selected.measureId).primary.id : null;
+  if(linkAnchor){$('link-voice').replaceChildren();$('link-target-bar').replaceChildren();}
   // A selected pitched note supplies the first endpoint for either connection tool.
   if((mode==='slur'||mode==='tie') && selected.index>=0 && currentBar().tokens[selected.index]?.[0]!=='R') {
     spanStart={...selected};
   }
-  staff.setMode(mode==='slur'||mode==='tie'?'select':mode);
+  staff.setMode(['slur','tie','link'].includes(mode)?'select':mode);
   paint();
 }
-function refreshMode() {
+function refreshMode(groups) {
   for(const [name,id] of Object.entries(modeButtons))$(id).setAttribute('aria-pressed',String(name===mode));
   $('chord-at-selection').hidden=mode!=='chord';
   const hints={
@@ -72,10 +76,64 @@ function refreshMode() {
     rest:'Click a position on the staff to place a rest.',
     chord:'Click above a beat to enter its chord, or click an existing chord to edit it.',
     tie:spanStart?'Select the neighboring note with the same pitch. Repeat a tie to remove it.':'Select the first of two consecutive notes with the same pitch.',
-    slur:spanStart?'Select the other end of the phrase. Repeat a slur to remove it.':'Select the first note of the phrase.'
+    slur:spanStart?'Select the other end of the phrase. Repeat a slur to remove it.':'Select the first note of the phrase.',
+    link:'Click another bar to play it with bar '+(groups.findIndex(group=>group.primary.id===linkAnchor)+1)+', or choose it below.'
   };
   $('entry-hint').textContent=hints[mode];
   staff.setEntryDuration(nextDuration);
+  $('link-options').hidden=mode!=='link';
+  if(mode==='link')fillLinkOptions(groups);
+}
+
+function fillLinkOptions(groups) {
+  const anchor=groups.find(group=>group.primary.id===linkAnchor);
+  if(!anchor)return;
+  // Offer existing lane numbers and the first unused lane without enumerating sparse IDs.
+  const used=new Set(anchor.bars.map(bar=>bar.voice||1));
+  const lanes=new Set([nextVoice(anchor)]);
+  const candidates=[];
+  let highest=1;
+  groups.forEach((group,i)=>{
+    for(const bar of group.bars){
+      const lane=bar.voice||1;
+      highest=Math.max(highest,lane);
+      if(!used.has(lane))lanes.add(lane);
+      if(group===anchor || (bar===group.primary && group.bars.length>1))continue;
+      const label='Bar '+(i+1)+(group.bars.length>1?' · Voice '+lane:'');
+      candidates.push(new Option(label,bar.id));
+    }
+  });
+  if(Number.isSafeInteger(highest+1))lanes.add(highest+1);
+  const lanePicker=$('link-voice'), previousLane=Number(lanePicker.value);
+  lanePicker.replaceChildren(...Array.from(lanes).sort((a,b)=>a-b).map(n=>new Option(String(n),String(n))));
+  lanePicker.value=String(lanes.has(previousLane)?previousLane:nextVoice(anchor));
+  const target=$('link-target-bar'), previousBar=target.value;
+  target.replaceChildren(new Option('Choose a bar…',''),...candidates);
+  if(candidates.some(option=>option.value===previousBar))target.value=previousBar;
+  $('apply-bar-link').disabled=!target.value;
+}
+
+function finishBarLink(movingId) {
+  if(!linkAnchor || !movingId)return;
+  const anchor=linkAnchor, lane=Number($('link-voice').value);
+  // Cancel the note drag started by pointer-down before rebuilding the staves.
+  staff.cancelDrag();
+  if(groupForBar(detail.score,movingId).primary.id===anchor){notice('Choose a bar from a different start line.');return;}
+  const linked=edit(score=>{
+    const bar=linkVoice(score,movingId,anchor,lane);
+    selected={measureId:bar.id,index:-1};
+  });
+  if(linked)revealSelectedMeasure();
+}
+
+function createVoice() {
+  const target=linkAnchor || selected.measureId;
+  const lane=linkAnchor ? Number($('link-voice').value) : nextVoice(groupForBar(detail.score,target));
+  edit(score=>{
+    const bar=addVoice(score,target,{id:freshId(),tokens:[]},lane);
+    selected={measureId:bar.id,index:-1};
+  });
+  setMode('select');$('staff').focus({preventScroll:true});revealSelectedMeasure();
 }
 
 function paint() {
@@ -84,14 +142,20 @@ function paint() {
   if(!score.measures.some(bar=>bar.id===selected.measureId))selected={measureId:score.measures[0].id,index:-1};
   const bar=currentBar();
   selected.index=Math.min(selected.index,bar.tokens.length-1);
-  $('join-line').hidden=!bar.newSystem || barIndex()===0;
+  const groups=voiceGroups(score), groupIndex=groups.findIndex(g=>g.primary.id===(bar.startWith||bar.id));
+  const multi=groups.some(group=>group.bars.length>1);
+  $('join-line').hidden=!groups[groupIndex].primary.newSystem || groupIndex===0;
+  $('unlink-bar').hidden=!bar.startWith;
+  const removeTitle=selected.index<0 && !bar.startWith && groups[groupIndex].bars.length>1
+    ? 'Clear primary voice' : 'Delete selected note or measure';
+  $('remove').title=removeTitle;$('remove').setAttribute('aria-label',removeTitle);
   $('score-title').value=score.title;$('paper-title').textContent=score.title;
   const duration=(mode==='note'||mode==='rest')?nextDuration:(bar.tokens[selected.index]?.split(':')[1]||nextDuration);
   $('duration').value=duration;
-  $('score-summary').textContent=score.measures.length+' '+(score.measures.length===1?'bar':'bars')+' · '+score.beats+'/'+score.beat_type+' · '+keys[score.fifths+7]+' major key signature';
-  $('selection-label').textContent='Bar '+(barIndex()+1)+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
+  $('score-summary').textContent=groups.length+' '+(groups.length===1?'bar':'bars')+' · '+score.beats+'/'+score.beat_type+' · '+keys[score.fifths+7]+' major key signature';
+  $('selection-label').textContent='Bar '+(groupIndex+1)+(multi?' · Voice '+(bar.voice||1):'')+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
-  refreshMode();
+  refreshMode(groups);
   staff.render(score,selected);
 }
 function drawLibrary() {
@@ -122,6 +186,7 @@ function select(measureId,index) {
 
 function samePoint(a,b) { return a.measureId===b.measureId && a.index===b.index; }
 function onStaffSelect(measureId,index) {
+  if(mode==='link'){finishBarLink(measureId);return;}
   if(mode!=='tie' && mode!=='slur'){select(measureId,index);return;}
   // An endpoint click belongs to the connection tool for the entire pointer gesture.
   staff.cancelDrag();
@@ -157,7 +222,7 @@ function applyDetail(next,{newSession=false}={}) {
   detail=next;
   if(newSession||switchScore) {
     stopPlayback();undoStack=[];redoStack=[];dirty=false;conflicted=false;
-    mode='select';spanStart=null;staff.setMode('select');
+    mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');
     selected={measureId:next.score.measures[0].id,index:-1};
     localStorage.setItem('scorelab.selected',next.id);
   }
@@ -174,10 +239,16 @@ function edit(operation,{explicitSpanEdit=false}={}) {
   try {
     operation(detail.score);
     const invalid=isValidMusic(detail.score);
-    if(invalid>=0)throw Error('Bar '+(invalid+1)+' is full. Click a rest to fill its time, shorten a note, or use + Bar.');
+    if(invalid>=0){
+      const target=sourceBarIndex(detail.score).get(detail.score.measures[invalid].id);
+      throw Error(target.label+' is full. Click a rest to fill its time, shorten a note, or use + Bar.');
+    }
     const capacity=detail.score.beats*16/detail.score.beat_type;
     const outside=detail.score.measures.findIndex(bar=>bar.chords?.some(chord=>chord.at>=capacity));
-    if(outside>=0)throw Error('A chord in bar '+(outside+1)+' falls outside this meter. Move or remove the chord first.');
+    if(outside>=0){
+      const target=sourceBarIndex(detail.score).get(detail.score.measures[outside].id);
+      throw Error(target.label+' has a chord outside this meter. Move or remove the chord first.');
+    }
     pruneSpans(detail.score);
   } catch(err) {
     detail.score=snapshot.score;selected=snapshot.selection;paint();notice(err.message);return;
@@ -186,10 +257,11 @@ function edit(operation,{explicitSpanEdit=false}={}) {
   undoStack.push(snapshot);if(undoStack.length>80)undoStack.shift();
   const removed=(snapshot.score.spans?.length||0)-(detail.score.spans?.length||0);
   if(removed>0 && !explicitSpanEdit)notice(removed===1?'A tie or slur lost its endpoint and was removed.':'Removed '+removed+' ties or slurs affected by this edit.');
-  if(!explicitSpanEdit && (mode==='slur'||mode==='tie')) {
-    mode='select';spanStart=null;staff.setMode('select');
+  if(!explicitSpanEdit && ['slur','tie','link'].includes(mode)) {
+    mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');
   }
   redoStack=[];scheduleSave();paint();inspector.refreshSelection();
+  return true;
 }
 
 function history(backwards) {
@@ -199,7 +271,7 @@ function history(backwards) {
   destination.push({score:clone(detail.score),selection:{...selected}});
   const previousMeasure=selected.measureId;
   const old=source.pop();detail.score=old.score;selected=old.selection;
-  if(spanStart){mode='select';spanStart=null;staff.setMode('select');}
+  if(spanStart || linkAnchor){mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');}
   scheduleSave();paint();inspector.refreshSelection();
   if(previousMeasure!==selected.measureId)revealSelectedMeasure();
 }
@@ -344,7 +416,7 @@ async function editChord(measureId,at) {
   at=Math.max(0,Math.min(capacity-1,Math.round(at)));
   const existing=bar.chords?.find(item=>item.at===at);
   const options=Array.from({length:capacity},(_,tick)=>'<option value="'+tick+'">'+tickLabel(tick,score.beat_type)+'</option>').join('');
-  const body='<label for="chord-symbol">Chord symbol</label><input id="chord-symbol" name="symbol" maxlength="40" placeholder="Am, F♯m7, G7/B" autocomplete="off" autofocus><p>H is accepted as B natural. Use B♭ for B flat.</p><label for="chord-tick">Position in bar '+(score.measures.indexOf(bar)+1)+'</label><select class="chord-timing" name="tick" id="chord-tick">'+options+'</select><p class="danger-text" id="chord-error" role="alert"></p>';
+  const body='<label for="chord-symbol">Chord symbol</label><input id="chord-symbol" name="symbol" maxlength="40" placeholder="Am, F♯m7, G7/B" autocomplete="off" autofocus><p>H is accepted as B natural. Use B♭ for B flat.</p><label for="chord-tick">Position in '+sourceBarIndex(score).get(bar.id).label+'</label><select class="chord-timing" name="tick" id="chord-tick">'+options+'</select><p class="danger-text" id="chord-error" role="alert"></p>';
   const values=await modal(existing?'Edit chord symbol':'Add chord symbol',body,'Save chord','Cancel',{
     prepare(_content,actions) {
       $('chord-symbol').value=existing?.symbol||'';
@@ -440,44 +512,58 @@ function moveEvent(from,toMeasureId,boundary) {
 }
 function moveAdjacent(direction) {
   if(selected.index<0){notice('Select a note or rest to move.');return;}
-  const bars=detail.score.measures, bar=currentBar();
+  const bar=currentBar(), groups=voiceGroups(detail.score);
   if(direction<0 && selected.index>0){moveEvent(selected,bar.id,selected.index-1);return;}
   if(direction>0 && selected.index<bar.tokens.length-1){moveEvent(selected,bar.id,selected.index+2);return;}
-  const neighbor=bars[barIndex()+direction];
-  if(!neighbor){notice(direction>0?'Use + Bar to create a destination after this measure.':'This is the start of the score.');return;}
+  const slot=groups.findIndex(group=>group.primary.id===(bar.startWith||bar.id));
+  const next=groups[slot+direction];
+  if(!next){notice(direction>0?'Use + Bar to create a destination after this measure.':'This is the start of the score.');return;}
+  const neighbor=next.bars.find(candidate=>candidate.voice===bar.voice);
+  if(!neighbor){notice('Add this voice to the neighboring bar before moving a note into it.');return;}
   moveEvent(selected,neighbor.id,direction>0?0:neighbor.tokens.length);
+}
+
+function insertSlot(score,after,tokens=[]) {
+  // Insert after every simultaneous voice. A continuation of a secondary voice
+  // keeps its lane and gets an empty primary staff at the same musical instant.
+  const group=groupForBar(score,after.id);
+  const position=score.measures.indexOf(group.bars.at(-1))+1;
+  const primary={id:freshId(),tokens:after.voice ? [] : tokens};
+  score.measures.splice(position,0,primary);
+  if(!after.voice)return primary;
+  return addVoice(score,primary.id,{id:freshId(),tokens},after.voice);
 }
 function addBar() {
   edit(score=>{
-    const bar={id:freshId(),tokens:[]};
-    score.measures.splice(barIndex()+1,0,bar);selected={measureId:bar.id,index:-1};
+    const bar=insertSlot(score,currentBar());selected={measureId:bar.id,index:-1};
   });
+  revealSelectedMeasure();
 }
 function revealSelectedMeasure() {
   const targetId=selected.measureId;
   // Wait for the new SVG layout, then expose the bar within the scrollable paper.
   requestAnimationFrame(()=>{
     if(selected.measureId!==targetId)return;
-    const groups=$('staff').querySelectorAll('[data-system] > g[data-measure-id]');
+    const groups=$('staff').querySelectorAll('[data-system] g[data-measure-id]:not([data-note-index]):not([data-chord-at])');
     const target=Array.from(groups).find(group=>group.dataset.measureId===targetId);
     target?.firstElementChild?.scrollIntoView({block:'nearest',inline:'nearest'});
   });
 }
 function addLine() {
   if(!detail || lock || conflicted)return;
-  const next=detail.score.measures[barIndex()+1];
-  if(next?.newSystem) {
+  const bar=currentBar(), groups=voiceGroups(detail.score);
+  const slot=groups.findIndex(group=>group.primary.id===(bar.startWith||bar.id));
+  const next=groups[slot+1];
+  // A line break moves all voices together; retain the selected lane when present.
+  const nextBar=next?.bars.find(candidate=>candidate.voice===bar.voice) || next?.primary;
+  if(next?.primary.newSystem) {
     // Reusing a line that is already present is a navigation action, not an edit.
-    if(mode==='tie'||mode==='slur')setMode('select');
-    select(next.id,-1);
+    if(['tie','slur','link'].includes(mode))setMode('select');
+    select(nextBar.id,-1);
   } else {
     edit(score=>{
-      let destination=next;
-      if(!destination) {
-        destination={id:freshId(),tokens:[]};
-        score.measures.push(destination);
-      }
-      destination.newSystem=true;
+      const destination=nextBar || insertSlot(score,bar);
+      groupForBar(score,destination.id).primary.newSystem=true;
       selected={measureId:destination.id,index:-1};
     });
   }
@@ -485,8 +571,10 @@ function addLine() {
   revealSelectedMeasure();
 }
 function joinLine() {
-  if(!detail || !currentBar().newSystem)return;
-  edit(()=>{delete currentBar().newSystem;});
+  if(!detail)return;
+  const {primary}=groupForBar(detail.score,currentBar().id);
+  if(!primary.newSystem)return;
+  edit(()=>{delete primary.newSystem;});
   $('staff').focus({preventScroll:true});
   revealSelectedMeasure();
 }
@@ -494,23 +582,30 @@ function removeEvent() {
   edit(score=>{
     const bar=currentBar();
     if(selected.index>=0){spliceTokens(score,bar.id,selected.index,1);selected.index=Math.min(selected.index,bar.tokens.length-1);}
-    else if(score.measures.length===1){bar.tokens=[];delete bar.chords;delete bar.newSystem;}
     else {
-      const target=barIndex();
-      score.measures.splice(target,1);
-      // Keep the following music on its line when its first bar is removed.
-      if(target>0 && bar.newSystem && score.measures[target])score.measures[target].newSystem=true;
-      delete score.measures[0].newSystem;
-      selected={measureId:score.measures[Math.min(target,score.measures.length-1)].id,index:-1};
+      const next=removeVoiceBar(score,bar.id);
+      selected={measureId:next.id,index:-1};
     }
   });
 }
 function selectNeighbor(direction) {
-  const bars=detail.score.measures;
-  let bi=barIndex(), i=selected.index+direction;
-  if(i<0){if(bi>0){bi--;i=bars[bi].tokens.length-1;}else i=-1;}
-  if(i>=bars[bi].tokens.length){if(bi<bars.length-1){bi++;i=bars[bi].tokens.length?0:-1;}else i=bars[bi].tokens.length-1;}
-  select(bars[bi].id,i);
+  const bar=currentBar(), i=selected.index+direction;
+  if(i>=0 && i<bar.tokens.length){select(bar.id,i);return;}
+  // Arrow through a part in score time. Link mode can also reach bars in other voices.
+  const bars=detail.score.measures.filter(candidate=>mode==='link' || candidate.voice===bar.voice);
+  const neighbor=bars[bars.indexOf(bar)+direction];
+  if(neighbor)select(neighbor.id, direction<0 ? neighbor.tokens.length-1 : neighbor.tokens.length?0:-1);
+  else select(bar.id,direction<0 ? -1 : bar.tokens.length-1);
+}
+
+function selectVoice(direction) {
+  const bar=currentBar(), group=groupForBar(detail.score,bar.id);
+  const destination=group.bars[group.bars.indexOf(bar)+direction];
+  if(!destination)return;
+  // Keep the musical position when moving vertically between differently subdivided voices.
+  const at=boundaries(bar)[selected.index], ticks=boundaries(destination);
+  const index=selected.index<0 ? -1 : ticks.findIndex((tick,i)=>tick<=at && at<ticks[i+1]);
+  select(destination.id,index);revealSelectedMeasure();
 }
 function stepPitch(delta) {
   const pitch=currentBar().tokens[selected.index]?.split(':')[0];
@@ -578,7 +673,7 @@ const inspector=new SourcePanel($('source-panel'), {
     });
   },
   applyRanges:(ranges,tokens)=>edit(score=>applySnippet(score,ranges,tokens)),
-  apply:(tokens,count,measureId)=>{
+  apply:(tokens,measureId)=>{
     const before=changeId;
     let nextRanges;
     edit(score=>{
@@ -592,20 +687,17 @@ const inspector=new SourcePanel($('source-panel'), {
       }
       if(!pieces.at(-1).length)pieces.pop();
       if(!pieces.length)throw Error('The scanner returned no notes.');
-      const start=score.measures.findIndex(bar=>bar.id===measureId);
-      if(start<0)throw Error('The target bar was removed. Select another bar.');
-      dropSpansForMeasures(score,score.measures.slice(start,start+count).map(bar=>bar.id));
-      const bars=pieces.map((values,i)=>{
-        const previous=i<count?score.measures[start+i]:null;
-        const bar={id:previous?.id||freshId(),tokens:values};
-        if(previous?.chords)bar.chords=previous.chords;
-        if(previous?.newSystem)bar.newSystem=true;
-        return bar;
-      });
-      const following=score.measures[start+count];
-      const removed=score.measures.slice(start+bars.length,start+count);
-      if(following && removed.some(bar=>bar.newSystem))following.newSystem=true;
-      score.measures.splice(start,count,...bars);selected={measureId:bars[0].id,index:-1};
+      const target=score.measures.find(bar=>bar.id===measureId);
+      if(!target)throw Error('The target bar was removed. Select another bar.');
+      // Rewrite one staff only. Additional predicted bars continue in its own voice
+      // and leave all existing parallel and following music intact.
+      if(target.tokens.join(' ')!==pieces[0].join(' ')){
+        dropSpansForMeasures(score,[target.id]);
+        target.tokens=pieces[0];
+      }
+      const bars=[target];
+      for(const values of pieces.slice(1))bars.push(insertSlot(score,bars.at(-1),values));
+      selected={measureId:target.id,index:-1};
       // Keep all newly transcribed bars linked to the crop without inventing a final barline.
       nextRanges=bars.map((bar,i)=>({measure_id:bar.id,start:0,end:boundaries(bar).at(-1),barline:i<bars.length-1 || tokens.at(-1)==='|'}));
     });
@@ -622,16 +714,20 @@ function stopPlayback() {
 async function togglePlayback() {
   if(audio){stopPlayback();return;}
   if(!detail)return;
-  const events=playbackEvents(detail.score);
+  const events=playbackTimeline(detail.score);
   if(!events.length){notice('Add notes to play this score.');return;}
   const Audio=window.AudioContext||window.webkitAudioContext;
   if(!Audio)throw Error('This browser does not support audio playback.');
   const context=new Audio();audio=context;await context.resume();
   if(audio!==context)return;
   const pitchOffsets={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
-  let when=context.currentTime+.04;
-  for(const {pitch,ticks} of events) {
+  // Every voice uses the same audio-clock origin. The longest voice determines the end.
+  const origin=context.currentTime+.04;
+  let end=origin;
+  for(const {pitch,ticks,start} of events) {
+    const when=origin+start*.125;
     const seconds=ticks*.125;
+    end=Math.max(end,when+seconds);
     if(pitch!=='R') {
       const match=/^([A-G])([#b]*)(\d)$/.exec(pitch);
       const alter=[...match[2]].reduce((n,c)=>n+(c==='#'?1:-1),0);
@@ -644,10 +740,9 @@ async function togglePlayback() {
       oscillator.connect(gain);gain.connect(context.destination);
       oscillator.start(when);oscillator.stop(when+seconds);
     }
-    when+=seconds;
   }
   $('play').classList.add('playing');$('play').lastElementChild.textContent='Stop';
-  stopTimer=setTimeout(stopPlayback,(when-context.currentTime+.03)*1000);
+  stopTimer=setTimeout(stopPlayback,(end-context.currentTime+.03)*1000);
 }
 function setZoom(value) {
   zoom=Math.max(60,Math.min(180,value));
@@ -716,6 +811,15 @@ $('duration').onchange=()=>{
 $('rest').onclick=()=>replacePitch('R');
 $('add-note').onclick=()=>insertToken(inKey('C',4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
 $('add-line').onclick=addLine;$('join-line').onclick=joinLine;
+$('add-voice').onclick=createVoice;
+$('unlink-bar').onclick=()=>{
+  edit(score=>{unlinkVoice(score,selected.measureId);});
+  $('staff').focus({preventScroll:true});revealSelectedMeasure();
+};
+$('link-target-bar').onchange=()=>{$('apply-bar-link').disabled=!$('link-target-bar').value;};
+$('apply-bar-link').onclick=()=>{
+  finishBarLink($('link-target-bar').value);$('staff').focus({preventScroll:true});
+};
 for(const btn of document.querySelectorAll('[data-acc]'))btn.onclick=()=>{
   const pitch=currentBar().tokens[selected.index]?.split(':')[0];
   if(!pitch || pitch==='R'){notice('Select a pitched note.');return;}
@@ -734,7 +838,7 @@ $('staff').ondrop=event=>{
   if(hit)insertToken(kind==='rest'?'R':hit.pitch,hit);
 };
 $('zoom-in').onclick=()=>setZoom(zoom+20);$('zoom-out').onclick=()=>setZoom(zoom-20);
-$('shortcuts').onclick=()=>modal('Keyboard shortcuts','<p>Focus the staff. Use ← and → to select a note. ↑ and ↓ change pitch. Alt+← and Alt+→ move the note earlier or later. These moves can cross into an adjacent bar with room.</p><p>A–G sets the pitch and R enters a rest. Delete removes the selection. Use Ctrl/Cmd+Z to undo or Ctrl/Cmd+Shift+Z to redo.</p><p>In Chord mode, press Enter to edit the chord on the selected beat. In Tie or Slur mode, use the arrows to select the second endpoint and Enter to connect. Esc returns to Select.</p>','Done','Close');
+$('shortcuts').onclick=()=>modal('Keyboard shortcuts','<p>Focus the staff. Use ← and → to select a note. ↑ and ↓ change pitch. Alt+← and Alt+→ move the note earlier or later. These moves can cross into an adjacent bar with room. Alt+↑ and Alt+↓ switch voices at the same barline.</p><p>A–G sets the pitch and R enters a rest. Delete removes the selection. Use Ctrl/Cmd+Z to undo or Ctrl/Cmd+Shift+Z to redo.</p><p>In Chord mode, press Enter to edit the chord on the selected beat. In Tie or Slur mode, use the arrows to select the second endpoint and Enter to connect. In Link bars mode, choose the second bar and press Enter to link it to the first. Esc returns to Select.</p>','Done','Close');
 document.addEventListener('keydown',e=>{
   if(!detail||lock||$('dialog').open||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
   if(e.ctrlKey||e.metaKey) {
@@ -744,13 +848,18 @@ document.addEventListener('keydown',e=>{
   }
   if(!$('staff').contains(e.target))return;
   if(e.key==='Escape'){e.preventDefault();setMode('select');return;}
+  if(e.key==='Enter' && mode==='link'){e.preventDefault();finishBarLink(selected.measureId);return;}
   if(e.key==='Enter' && mode==='chord'){e.preventDefault();guard(chordAtSelection);return;}
   if(e.key==='Enter' && (mode==='slur'||mode==='tie')){e.preventDefault();onStaffSelect(selected.measureId,selected.index);return;}
   if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
     e.preventDefault();const delta=e.key==='ArrowRight'?1:-1;
     if(e.altKey)moveAdjacent(delta);else selectNeighbor(delta);
   }
-  else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();stepPitch(e.key==='ArrowUp'?1:-1);}
+  else if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+    e.preventDefault();
+    if(e.altKey)selectVoice(e.key==='ArrowUp'?-1:1);
+    else stepPitch(e.key==='ArrowUp'?1:-1);
+  }
   else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();removeEvent();}
   else if(e.key.toUpperCase()==='R'){e.preventDefault();replacePitch('R');}
   else if(/^[a-g]$/i.test(e.key)){

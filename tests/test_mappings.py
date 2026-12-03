@@ -47,6 +47,27 @@ class RegionMappingTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["mapping"]
 
+    def test_synchronizing_a_previously_sequential_phrase_withdraws_its_training_label(self):
+        mapped = self.create(self.body(self.part(0, 0, 16), self.part(1, 0, 16)))
+        # A crop reviewed as two consecutive measures must not train a fictitious melody
+        # after an editor links their starts. The original source link remains repairable.
+        bars = self.doc["measures"]
+        bars[1].update(startWith=bars[0]["id"], voice=2)
+        bars[3].update(startWith=bars[2]["id"], voice=2)
+        result = self.client.put(self.url, json={"score": self.doc, "revision": 1})
+        self.assertEqual(result.status_code, 200, result.text)
+        stale = result.json()["mappings"][0]
+        self.assertEqual(stale["id"], mapped["id"])
+        self.assertTrue(stale["stale"])
+        self.assertEqual(reviewed_rows(self.root), [])
+        # Legacy whole-bar review can still follow the second voice through the score.
+        review = {"revision": 2, "box": self.box, "page_id": self.page["id"], "consent": True}
+        allowed = self.client.post(self.url + "/verify", json={**review, "measure_ids": self.ids[1::2]})
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertTrue(allowed.json()["saved"])
+        mixed = self.client.post(self.url + "/verify", json={**review, "measure_ids": self.ids[:2]})
+        self.assertEqual(mixed.status_code, 422)
+
     def test_one_logical_bar_on_two_pages_and_overlap_in_both_directions(self):
         other = self.upload()
         first = self.create(self.body(self.part(0, 0, 8)))

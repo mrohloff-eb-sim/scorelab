@@ -1,4 +1,4 @@
-import {boundaries, covers, describeRange, matchPassages, orderedRanges, wholeBar} from './region-ranges.js';
+import {boundaries, covers, describeRange, matchPassages, orderedRanges, sourceBarIndex, wholeBar} from './region-ranges.js';
 
 /* The inspector keeps scan-space coordinates independent of the displayed image size. */
 const SVG = 'http://www.w3.org/2000/svg';
@@ -269,7 +269,8 @@ export class SourcePanel {
           const label=el('label',undefined,'match-choice');label.append(el('span',`${matches.count} matching ${matches.count===1?'passage':'passages'}`));
           const input=el('select');input.setAttribute('aria-label','Matching passages');
           input.append(new Option('Choose a passage…',''),new Option('Use my manual range','manual'));
-          matches.passages.forEach((ranges,i)=>input.append(new Option(ranges.map(r=>describeRange(this.detail.score,r)).join(', '),String(i))));
+          const index=sourceBarIndex(this.detail.score);
+          matches.passages.forEach((ranges,i)=>input.append(new Option(ranges.map(r=>describeRange(this.detail.score,r,index)).join(', '),String(i))));
           input.value=selected===undefined?'':String(selected);
           input.onchange=()=>{
             if(input.value==='manual') this.preview.matchIndex='manual';
@@ -285,7 +286,7 @@ export class SourcePanel {
         if(this.autoRange || (this.ranges.length===1 && bar && !bar.tokens.length)){
           // Transcribing a saved empty mapping keeps its original box and mapping ID.
           this.dirty=true;
-          const updated=this.actions.apply(notes,1,first.measure_id);
+          const updated=this.actions.apply(notes,first.measure_id);
           if(updated){this.ranges=updated;this.autoRange=false;this.preview=null;this.render();}
         } else this.actions.applyRanges(orderedRanges(this.detail.score,this.ranges),notes);
       }));
@@ -330,6 +331,7 @@ export class SourcePanel {
   renderMappings(root) {
     const mappings = this.mappings();
     if (!mappings.length) return;
+    const index=sourceBarIndex(this.detail.score);
     const field = el('label',undefined,'mapping-picker');
     const choose = el('select');
     choose.append(new Option('Choose a saved region…',''));
@@ -337,7 +339,7 @@ export class SourcePanel {
     this.detail.pages.forEach((page,pageIndex) => {
       const group = el('optgroup');group.label='Page '+(pageIndex+1)+' · '+page.name;
       mappings.filter(m=>m.page_id===page.id).forEach((m,i)=>{
-        const summary = m.ranges.map(r=>describeRange(this.detail.score,r)).join(', ');
+        const summary = m.ranges.map(r=>describeRange(this.detail.score,r,index)).join(', ');
         group.append(new Option(`${i+1}. ${summary} · ${m.stale ? 'Needs review' : m.verified ? 'Verified' : 'Draft'}`,m.id));
       });
       if(group.children.length)choose.append(group);
@@ -365,6 +367,7 @@ export class SourcePanel {
 
   renderRanges(root) {
     const score=this.detail.score, bars=score.measures;
+    const barIndex=sourceBarIndex(score);
     const wrap=el('section',undefined,'mapping-ranges');
     wrap.setAttribute('aria-label','Mapped passage');
     wrap.append(el('h3','Mapped passage'));
@@ -388,7 +391,7 @@ export class SourcePanel {
         input.onchange=()=>{change(input.value);changed();};
         section.append(field);
       };
-      select('Bar',bars.map((bar,n)=>['Bar '+(n+1),bar.id]),range.measure_id,id=>{
+      select('Bar',bars.map(bar=>[barIndex.get(bar.id).label,bar.id]),range.measure_id,id=>{
         this.ranges[i]=wholeBar(bars.find(bar=>bar.id===id));
       });
       const bar=bars.find(bar=>bar.id===range.measure_id);
@@ -418,7 +421,8 @@ export class SourcePanel {
       const last=this.ranges.at(-1), index=bars.findIndex(bar=>bar.id===last.measure_id);
       // A suffix of the last bar or the following bar makes a useful starting point for the next range.
       const bar=bars[index], end=bar && boundaries(bar).at(-1);
-      this.ranges.push(bar && last.end<end ? {measure_id:bar.id,start:last.end,end} : wholeBar(bars[Math.min(bars.length-1,index+1)]));
+      const following=bars.slice(index+1).find(candidate=>(candidate.voice??1)===(bar?.voice??1));
+      this.ranges.push(bar && last.end<end ? {measure_id:bar.id,start:last.end,end} : wholeBar(following || bars[Math.min(bars.length-1,index+1)]));
       changed();
     }));
     root.append(wrap);

@@ -1,3 +1,5 @@
+import {voiceGroups} from './voices.js';
+
 // The stored format identifies a note by its measure and index. These helpers translate
 // those positions as the note sequence changes, even when adjacent tokens are identical.
 function measureFor(score, id) {
@@ -71,20 +73,34 @@ export function dropSpansForMeasures(score, ids) {
   mapSpans(score, point => replaced.has(point.measureId) ? null : point);
 }
 
+const tickLengths = {w:16, h:8, q:4, e:2, s:1};
+
 function measurePositions(score) {
   const positions = new Map();
-  let first = 0;
-  score.measures.forEach((bar, order) => {
-    positions.set(bar.id, {tokens: bar.tokens, order, first});
-    first += bar.tokens.length;
-  });
+  let slotStart = 0;
+  for (const [order, group] of voiceGroups(score).entries()) {
+    let nextSlot = slotStart;
+    for (const bar of group.bars) {
+      let time = slotStart;
+      const starts = bar.tokens.map(token => {
+        const start = time;
+        time += tickLengths[token.split(':')[1]];
+        return start;
+      });
+      positions.set(bar.id, {tokens:bar.tokens, starts, order, voice:bar.voice ?? 1});
+      // A shorter voice falls silent until the last voice finishes the slot.
+      nextSlot = Math.max(nextSlot, time);
+    }
+    slotStart = nextSlot;
+  }
   return positions;
 }
 
 function location(positions, point) {
   const bar = positions.get(point?.measureId);
   if (!bar || !Number.isInteger(point.index) || point.index < 0 || point.index >= bar.tokens.length) return null;
-  return {order: bar.order, pos: bar.first + point.index, pitch: bar.tokens[point.index].split(':')[0]};
+  const [pitch, duration] = bar.tokens[point.index].split(':');
+  return {order:bar.order, voice:bar.voice, pos:bar.starts[point.index], ticks:tickLengths[duration], pitch};
 }
 
 function endpointProblem(positions, span) {
@@ -92,9 +108,10 @@ function endpointProblem(positions, span) {
   const start = location(positions, span.start);
   const end = location(positions, span.end);
   if (!start || !end || start.pitch === 'R' || end.pitch === 'R') return 'Select two pitched notes.';
+  if (start.voice !== end.voice) return 'Choose two notes in the same voice.';
   if (start.pos >= end.pos) return 'Choose an ending note after the starting note.';
   if (span.kind === 'tie') {
-    if (end.pos !== start.pos + 1 || end.order - start.order > 1) return 'A tie needs two consecutive notes.';
+    if (end.pos !== start.pos + start.ticks || end.order - start.order > 1) return 'A tie needs two consecutive notes without a gap.';
     if (start.pitch !== end.pitch) return 'A tie needs two notes of the same written pitch.';
   }
   return null;
@@ -112,12 +129,14 @@ function excessSlurs(positions, spans) {
     if (span.kind !== 'slur') continue;
     const start = location(positions, span.start);
     const end = location(positions, span.end);
-    if (start && end) intervals.push({span, start: start.pos, end: end.pos});
+    if (start && end) intervals.push({span, voice:start.voice, start:start.pos, end:end.pos});
   }
-  intervals.sort((a, b) => a.start - b.start);
+  intervals.sort((a, b) => a.voice - b.voice || a.start - b.start);
   const excess = new Set();
-  let activeEnds = [];
-  for (const {span, start, end} of intervals) {
+  let activeVoice = null, activeEnds = [];
+  for (const {span, voice, start, end} of intervals) {
+    // Each MusicXML part can reuse all sixteen slur numbers independently.
+    if (activeVoice !== voice) { activeVoice = voice; activeEnds = []; }
     activeEnds = activeEnds.filter(position => position > start);
     if (activeEnds.length === 16) excess.add(span);
     else activeEnds.push(end);
@@ -157,26 +176,35 @@ export function pruneSpans(score) {
   return previous.length - retained.length;
 }
 
-export function playbackEvents(score) {
-  const lengths = {w: 16, h: 8, q: 4, e: 2, s: 1};
+export function playbackTimeline(score) {
   const positions = measurePositions(score);
-  const tiedEnds = new Set();
+  // Index valid continuations by endpoint, so ties in one lane cannot extend another lane's oscillator.
+  const tiedEnds = new Map();
   for (const span of score.spans || []) {
-    if (span.kind === 'tie' && !endpointProblem(positions, span)) {
-      tiedEnds.add(location(positions, span.end).pos);
-    }
+    if (span.kind !== 'tie' || endpointProblem(positions, span)) continue;
+    const {measureId, index} = span.end;
+    if (!tiedEnds.has(measureId)) tiedEnds.set(measureId, new Set());
+    tiedEnds.get(measureId).add(index);
   }
-  // A tie extends the current sound, including the middle of a chain. A slur
-  // spans separately articulated pitches and does not change note durations.
-  const result = [];
-  let position = 0;
-  for (const measure of score.measures) {
-    for (const token of measure.tokens) {
+  const result = [], latest = new Map();
+  for (const [measureId, bar] of positions) {
+    for (const [i, token] of bar.tokens.entries()) {
       const [pitch, duration] = token.split(':');
-      if (tiedEnds.has(position)) result.at(-1).ticks += lengths[duration];
-      else result.push({pitch, ticks: lengths[duration]});
-      position++;
+      const ticks = tickLengths[duration];
+      if (tiedEnds.get(measureId)?.has(i)) latest.get(bar.voice).ticks += ticks;
+      else {
+        const event = {pitch, ticks, start:bar.starts[i], voice:bar.voice};
+        latest.set(bar.voice, event);
+        result.push(event);
+      }
     }
   }
-  return result;
+  return result.sort((a,b) => a.start - b.start || a.voice - b.voice);
+}
+
+export function playbackEvents(score) {
+  const events = playbackTimeline(score);
+  // Older monophonic callers use a sequential list. Linked scores need the explicit onset ticks.
+  if (score.measures.some(bar => bar.startWith)) return events;
+  return events.map(({pitch, ticks}) => ({pitch, ticks}));
 }

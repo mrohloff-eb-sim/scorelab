@@ -132,6 +132,8 @@ const GLYPHS = {
   open: "M159 -1Q111 -1 80.5 21.5Q50 44 50 90Q50 141 78.5 181.5Q107 222 153 245.5Q199 269 251 269Q295 269 321 245.5Q347 222 347 179Q347 130 321 89Q295 48 252.5 23.5Q210 -1 159 -1ZM77 66Q77 56 84.5 48Q92 40 105 40Q140 40 192 69Q227 89 255.5 113.5Q284 138 301 162.5Q318 187 318 204Q318 215 312.5 222.5Q307 230 293 230Q274 230 247 218Q220 206 190.5 187Q161 168 135 145.5Q109 123 93 102Q77 81 77 66Z",
 };
 
+import { voiceGroups } from "./voices.js";
+
 const NS = "http://www.w3.org/2000/svg";
 const INK = "var(--notation-ink, #253637)";
 const ACCENT = "var(--notation-accent, #127969)";
@@ -175,7 +177,7 @@ function signatureAccidentals(fifths) {
   return Object.fromEntries(letters.slice(0, Math.abs(fifths)).map(pitch => [pitch[0], fifths >= 0 ? "#" : "b"]));
 }
 
-function measureLayout(measure, fifths, barTicks) {
+function measureLayout(measure, fifths) {
   const localAccidentals = {};
   const key = signatureAccidentals(fifths);
   const chords = [...(measure.chords || [])].sort((a, b) => a.at - b.at);
@@ -198,32 +200,41 @@ function measureLayout(measure, fifths, barTicks) {
     lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
   }
 
-  // Put the notation and chord lane on the same variable-spaced musical timeline.
-  // Chord syllables and note accidentals get room wherever they actually occur.
-  const length = Math.max(1, barTicks, tick);
-  const notesAt = new Map(entries.map(entry => [entry.at, entry]));
-  const chordsAt = new Map(chords.map(chord => [chord.at, chord]));
-  const ticks = [...new Set([0, ...notesAt.keys(), ...chordsAt.keys(), length])].sort((a, b) => a - b);
+  return { id: measure.id, voice: measure.voice || 1, entries, chords, upper, lower };
+}
+
+function columnLayout(group, score, barTicks, ordinal) {
+  const members = group.bars.map(bar => measureLayout(bar, score.fifths || 0));
+  const notesAt = new Map(), chordWidthAt = new Map();
+  // One shared timeline accounts for the widest accidental or harmony in any voice.
+  // Clicks, offbeat chords and noteheads all use the same positions on that timeline.
+  for (const bar of members) {
+    for (const note of bar.entries) {
+      notesAt.set(note.at, Boolean(notesAt.get(note.at) || note.showAccidental));
+    }
+    for (const chord of bar.chords) {
+      const width = Math.max(12, Array.from(chord.symbol).length * 8.5);
+      chordWidthAt.set(chord.at, Math.max(chordWidthAt.get(chord.at) || 0, width));
+    }
+  }
+  const ticks = [...new Set([0, ...notesAt.keys(), ...chordWidthAt.keys(), barTicks])].sort((a, b) => a - b);
   const anchors = [];
-  let center = 21;
-  let lastChordRight = 0;
-  let lastNoteX = -40;
+  let center = 21, lastChordRight = 0, lastNoteX = -40;
   for (const at of ticks) {
     if (anchors.length) {
-      const elapsed = at - anchors[anchors.length - 1].at;
+      const elapsed = at - anchors.at(-1).at;
       center += Math.max(7, Math.min(60, elapsed * 6.2));
     }
-    const note = notesAt.get(at);
-    const chord = chordsAt.get(at);
-    if (note) center = Math.max(center, lastNoteX + 25 + (note.showAccidental ? 12 : 0));
-    if (chord) center = Math.max(center, lastChordRight + 6);
-    if (at === 0 && note?.showAccidental) center = Math.max(32, center);
-    if (note) { note.center = center; lastNoteX = center; }
-    if (chord) lastChordRight = center + Math.max(12, Array.from(chord.symbol).length * 8.5);
+    if (notesAt.has(at)) center = Math.max(center, lastNoteX + 25 + (notesAt.get(at) ? 12 : 0));
+    if (chordWidthAt.has(at)) center = Math.max(center, lastChordRight + 6);
+    if (at === 0 && notesAt.get(at)) center = Math.max(32, center);
+    if (notesAt.has(at)) lastNoteX = center;
+    if (chordWidthAt.has(at)) lastChordRight = center + chordWidthAt.get(at);
     anchors.push({ at, center });
   }
-  return { id: measure.id, newSystem: measure.newSystem === true, entries, chords, anchors, length, upper, lower,
-    width: Math.max(108, center + 12, lastNoteX + 20, lastChordRight + 5) };
+  const width = Math.max(108, center + 12, lastNoteX + 20, lastChordRight + 5);
+  return { id: group.primary.id, newSystem: Boolean(group.primary.newSystem), ordinal,
+    voices: new Map(members.map(bar => [bar.voice, bar])), anchors, width };
 }
 
 function ledgerLines(parent, x, baseline, step, color = INK) {
@@ -388,7 +399,8 @@ function drawSpans(parent, spans, byId, rows) {
     const direction = (start.step + end.step) / 2 < HEAD_BASELINE + 4 ? 1 : -1;
     const endpointPadding = span.kind === "tie" ? 7 : 9;
     for (let rowIndex = startMeasure.rowIndex; rowIndex <= endMeasure.rowIndex; rowIndex++) {
-      const row = rows[rowIndex];
+      const row = rows[rowIndex].get(startMeasure.voice);
+      if (!row) continue;  // A voice may be absent from an entire wrapped system.
       const firstSegment = rowIndex === startMeasure.rowIndex;
       const lastSegment = rowIndex === endMeasure.rowIndex;
       const x1 = firstSegment ? start.x + 4 : row.left + 2;
@@ -411,7 +423,7 @@ function drawSpans(parent, spans, byId, rows) {
   });
 }
 
-/** Compact monophonic staff with native SVG hit targets and data-level editing callbacks. */
+/** Synchronized treble staves with native SVG hit targets and data-level editing callbacks. */
 export class StaffEditor {
   constructor(svg, { select, repitch, insert, move, editChord }) {
     this.svg = svg;
@@ -502,23 +514,22 @@ export class StaffEditor {
     const margin = 12;
     const beatTicks = 16 / score.beat_type;
     const barTicks = Math.max(1, Math.round(score.beats * beatTicks));
-    const layouts = score.measures.map(measure => measureLayout(measure, score.fifths || 0, barTicks));
+    const columns = voiceGroups(score).map((group, i) => columnLayout(group, score, barTicks, i + 1));
     const hasSpans = Boolean(score.spans?.length);
-    const naturalWidth = Math.max(this.width, ...layouts.map((measure, i) => measure.width + 2 * margin + headerWidth(score, i === 0)));
+    const naturalWidth = Math.max(this.width, ...columns.map((col, i) => col.width + 2 * margin + headerWidth(score, i === 0)));
     const systemWidth = naturalWidth - 2 * margin;
     const systems = [];
-    let used = 0;
-    let current = [];
-    for (const measure of layouts) {
-      // Honor explicit line breaks at every zoom level. Additional measures wrap to fit as usual.
-      const needsWrap = used + measure.width + headerWidth(score, systems.length === 0) > systemWidth;
-      if (current.length && (measure.newSystem || needsWrap)) {
+    let used = 0, current = [];
+    for (const column of columns) {
+      // Wrap whole columns so a linked pair can never land on different lines.
+      const needsWrap = used + column.width + headerWidth(score, systems.length === 0) > systemWidth;
+      if (current.length && (column.newSystem || needsWrap)) {
         systems.push(current);
         used = 0;
         current = [];
       }
-      current.push(measure);
-      used += measure.width;
+      current.push(column);
+      used += column.width;
     }
     if (current.length) systems.push(current);
     this.svg.replaceChildren();
@@ -527,48 +538,69 @@ export class StaffEditor {
     this.byId = new Map();
     const rows = [];
     let top = 7;
+
     systems.forEach((system, rowIndex) => {
       const first = rowIndex === 0;
       const header = headerWidth(score, first);
-      const high = Math.min(-55, ...system.map(measure => measure.upper));
-      const low = Math.max(18, ...system.map(measure => measure.lower));
-      const chordLane = this.mode === "chord" || system.some(measure => measure.chords.length);
-      const chordY = top + 31;
-      const baseline = top - high + 14 + (chordLane ? 24 : 0) + (hasSpans ? 12 : 0);
-      const bottom = baseline + low + (hasSpans ? 15 : 0);
-      let x = margin + header;
-      const total = system.reduce((sum, measure) => sum + measure.width, 0);
+      const total = system.reduce((sum, column) => sum + column.width, 0);
       const scale = (systemWidth - header) / total;
+      let x = margin + header;
+      for (const col of system) {
+        col.x = x;
+        x += col.width * scale;
+        col.right = x;
+        col.anchors = col.anchors.map(a => ({ at: a.at, x: col.x + a.center * scale }));
+        col.onsets = new Map(col.anchors.map(a => [a.at, a.x]));
+      }
       const row = shape(this.svg, "g", { "data-system": rowIndex + 1 });
-      const rowLayout = { baseline, left: x, right: naturalWidth - margin, measures: [] };
-      rows.push(rowLayout);
-      for (let n = 0; n < 5; n++) line(row, margin, baseline - 10 * n, naturalWidth - margin, baseline - 10 * n, "#64716e", 0.85);
-      drawHeader(row, margin + 2, baseline, score, first);
-      system.forEach(measure => {
-        const w = measure.width * scale;
-        const chosen = this.selection.measureId === measure.id;
-        const m = shape(row, "g", { "data-measure-id": measure.id, style: `cursor:${this.mode === "select" ? "pointer" : "crosshair"}` });
-        shape(m, "rect", { x, y: top, width: w, height: bottom - top, fill: chosen && this.selection.index < 0 ? ACCENT : "none", "pointer-events": "all", opacity: chosen && this.selection.index < 0 ? 0.075 : 1 });
-        const label = shape(m, "text", { x: x + 4, y: top + 10, fill: chosen ? ACCENT : "#78847f", "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
-        label.textContent = String(this.layout.length + 1);
-        const anchors = measure.anchors.map(anchor => ({ at: anchor.at, x: x + anchor.center * scale }));
-        const positioned = { ...measure, x, right: x + w, baseline, top, bottom, entries: [],
-          ordinal: this.layout.length + 1, rowIndex, chordY, chordLane, barTicks, beatTicks, anchors };
-        rowLayout.measures.push(positioned);
-        this.byId.set(measure.id, positioned);
-        for (const entry of measure.entries) {
-          const note = { ...entry, x: x + entry.center * scale, y: baseline + entry.y };
-          positioned.entries.push(note);
-          drawNote(m, note, positioned, chosen && this.selection.index === entry.index, this.mode);
+      const lanes = new Map();
+      rows.push(lanes);
+      const voices = [...new Set(system.flatMap(col => [...col.voices.keys()]))].sort((a,b) => a-b);
+      for (const voice of voices) {
+        const members = system.map(col => col.voices.get(voice)).filter(Boolean);
+        const high = Math.min(-55, ...members.map(m => m.upper));
+        const low = Math.max(18, ...members.map(m => m.lower));
+        const chordLane = this.mode === "chord" || members.some(m => m.chords.length);
+        const baseline = top - high + 14 + (chordLane ? 24 : 0) + (hasSpans ? 12 : 0);
+        const bottom = baseline + low + (hasSpans ? 15 : 0);
+        const lane = { baseline, left: margin + header, right: naturalWidth - margin, measures: [] };
+        lanes.set(voice, lane);
+        for (let n = 0; n < 5; n++) line(row, margin, baseline - 10 * n, naturalWidth - margin, baseline - 10 * n, "#64716e", 0.85);
+        drawHeader(row, margin + 2, baseline, score, first);
+        if (voices.length > 1) {
+          const label = shape(row, "text", { x: margin, y: top + 10, fill: "#64716e", "font-family": "system-ui,sans-serif", "font-size": 10, "data-voice-label": voice });
+          label.textContent = "Voice " + voice;
         }
-        if (chordLane) drawChords(m, positioned, this.mode === "chord");
-        const last = this.layout.length === layouts.length - 1;
-        if (last) line(m, x + w - 4.5, baseline - 40, x + w - 4.5, baseline);
-        line(m, x + w, baseline - 40, x + w, baseline, INK, last ? 3 : 1.1);
-        this.layout.push(positioned);
-        x += w;
-      });
-      top = bottom + 17;
+        for (const col of system) {
+          const bar = col.voices.get(voice);
+          const last = col === columns.at(-1);
+          if (bar) {
+            const measure = { ...bar, ordinal: col.ordinal, x: col.x, right: col.right, top, bottom, baseline,
+              anchors: col.anchors, barTicks, beatTicks, rowIndex, chordLane, chordY: top + 31,
+              entries: bar.entries.map(note => ({...note, x: col.onsets.get(note.at), y: note.y + baseline})) };
+            this.drawMeasure(row, measure);
+            lane.measures.push(measure);
+            this.byId.set(measure.id, measure);
+            this.layout.push(measure);
+          } else {
+            // A missing voice is silent here. Display a bar rest without creating an editable bar.
+            const rest = shape(row, "rect", { x: (col.x + col.right) / 2 - 6, y: baseline - 30,
+              width: 12, height: 4, fill: "#64716e", "data-silent-voice": voice });
+            shape(rest, "title").textContent = "Voice " + voice + " silent in bar " + col.ordinal;
+          }
+          if (last) line(row, col.right - 4.5, baseline - 40, col.right - 4.5, baseline);
+          line(row, col.right, baseline - 40, col.right, baseline, INK, last ? 3 : 1.1);
+        }
+        top = bottom + 17;
+      }
+      // Only bars sharing a start receive a connecting stroke. This includes shared
+      // starts in the middle of a system, not just the first pair beside the clefs.
+      for (const col of system.filter(c => c.voices.size > 1)) {
+        const lastVoice = Math.max(...col.voices.keys());
+        const start = line(row, col.x, lanes.get(1).baseline - 40, col.x, lanes.get(lastVoice).baseline, INK, 1.45);
+        start.setAttribute("data-shared-start", col.id);
+        start.setAttribute("pointer-events", "none");
+      }
     });
     if (hasSpans) drawSpans(this.svg, score.spans, this.byId, rows);
     if (this.sourceRanges?.length) this.markSourceRanges(this.sourceRanges);
@@ -577,6 +609,22 @@ export class StaffEditor {
     this.svg.style.width = "100%";
     this.svg.style.minWidth = naturalWidth > this.width ? `${naturalWidth}px` : "0";
     this.svg.style.height = `${h}px`;
+  }
+
+  drawMeasure(row, measure) {
+    const chosen = this.selection.measureId === measure.id;
+    const barSelected = chosen && this.selection.index < 0;
+    const m = shape(row, "g", { "data-measure-id": measure.id, "data-voice": measure.voice,
+      "aria-label": `Bar ${measure.ordinal}, voice ${measure.voice}`,
+      style: `cursor:${this.mode === "select" ? "pointer" : "crosshair"}` });
+    shape(m, "rect", { x: measure.x, y: measure.top, width: measure.right - measure.x,
+      height: measure.bottom - measure.top, fill: barSelected ? ACCENT : "none",
+      "pointer-events": "all", opacity: barSelected ? 0.075 : 1 });
+    const label = shape(m, "text", { x: measure.x + 4, y: measure.top + 10, fill: chosen ? ACCENT : "#78847f",
+      "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
+    label.textContent = String(measure.ordinal);
+    for (const entry of measure.entries) drawNote(m, entry, measure, chosen && this.selection.index === entry.index, this.mode);
+    if (measure.chordLane) drawChords(m, measure, this.mode === "chord");
   }
 
   point(clientX, clientY) {

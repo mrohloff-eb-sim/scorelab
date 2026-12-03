@@ -141,16 +141,22 @@ class MeasureMark:
 
 def measure_marks(doc):
     """Describe the written content on each bar, including arcs that pass over it."""
+    from .voices import measure_groups
     bars = doc["measures"]
     order = {bar["id"]: index for index, bar in enumerate(bars)}
+    slots = {bar["id"]: i for i, group in enumerate(measure_groups(bars)) for bar in group.values()}
     arcs = [[] for _ in bars]
     for span in doc.get("spans", []):
         start, end = span["start"], span["end"]
         first, last = order[start["measureId"]], order[end["measureId"]]
         for index in range(first, last + 1):
+            if bars[index].get("voice", 1) != bars[first].get("voice", 1):
+                continue  # The arc printed above one staff does not mark its siblings.
+            slot = slots[bars[index]["id"]]
             # Include both ends and their relative positions across systems/measures.
             arcs[index].append((span["kind"], start["measureId"], start["index"],
-                                end["measureId"], end["index"], first - index, last - index))
+                                end["measureId"], end["index"], slots[start["measureId"]] - slot,
+                                slots[end["measureId"]] - slot))
     result = {}
     for i, bar in enumerate(bars):
         payload = [doc["fifths"], doc["beats"], doc["beat_type"], bar["tokens"]]
@@ -158,6 +164,8 @@ def measure_marks(doc):
         annotated = bool(chords or arcs[i])
         if annotated:
             payload.append([chords, sorted(arcs[i])])
+        if bar.get("voice", 1) != 1:
+            payload.append({"voice": bar["voice"]})
         # Preserve the exact historic signature for bars without annotations.
         result[bar["id"]] = MeasureMark(json.dumps(payload), annotated)
     return result

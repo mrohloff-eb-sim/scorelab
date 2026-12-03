@@ -37,7 +37,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.5.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -343,6 +343,7 @@ def recognize(sid: str, body: Region):
 @app.post("/api/scores/{sid}/verify")
 def verify(sid: str, body: Confirmation):
     from research.feedback import record_example
+    from .voices import bar_duration, measure_groups
     with store.connect(DATA, write=True) as db:
         row = store.current(db, sid)
         store.check_revision(row, body.revision)
@@ -350,13 +351,15 @@ def verify(sid: str, body: Confirmation):
             raise HTTPException(422, "Verify the written notation in the original score edition.")
         doc = json.loads(row["document"])
         measures = doc["measures"]
-        ids = [m["id"] for m in measures]
-        if body.measure_ids[0] not in ids:
+        groups = measure_groups(measures)
+        locations = {bar["id"]: (i, v) for i, group in enumerate(groups) for v, bar in group.items()}
+        if body.measure_ids[0] not in locations:
             raise HTTPException(422, "Selected measure no longer exists.")
-        start = ids.index(body.measure_ids[0])
-        selected = measures[start:start + len(body.measure_ids)]
+        start, voice = locations[body.measure_ids[0]]
+        selected_groups = groups[start:start + len(body.measure_ids)]
+        selected = [group[voice] for group in selected_groups if voice in group]
         if [m["id"] for m in selected] != body.measure_ids:
-            raise HTTPException(422, "Select a consecutive range of measures in reading order.")
+            raise HTTPException(422, "Select consecutive measures of one voice in reading order.")
         if any(not m["tokens"] for m in selected):
             raise HTTPException(422, "Transcribe the selected measures before verification.")
         tokens = []
@@ -369,6 +372,8 @@ def verify(sid: str, body: Confirmation):
         from scanner.dataset import TOKEN_ID
         # The scanner cannot label a harmony symbol or even a slur passing over this crop.
         eligible = (not any(marks[mid].annotated for mid in body.measure_ids)
+                    and all(bar_duration(group[voice]) == max(map(bar_duration, group.values()))
+                            for group in selected_groups[:-1])
                     and all(token in TOKEN_ID for token in tokens))
         contributing = body.consent and eligible
         keep = (body.page_id, json.dumps(sorted(body.measure_ids))) if contributing else None

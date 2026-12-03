@@ -1,4 +1,5 @@
 import {spliceTokens} from './music-edits.js';
+import {voiceGroups} from './voices.js';
 
 // Positions on the server's timeline count sixteenths from the start of the logical bar.
 const lengths = {w:16, h:8, q:4, e:2, s:1};
@@ -12,14 +13,50 @@ export function wholeBar(bar) {
   return {measure_id:bar.id, start:0, end:boundaries(bar).at(-1)};
 }
 
-export function describeRange(score, range) {
-  const i = score.measures.findIndex(bar => bar.id === range.measure_id);
-  if (i < 0) return 'Removed bar';
-  const ticks = boundaries(score.measures[i]);
+// Printed bar numbers count shared starts; the voice disambiguates each editable staff.
+export function sourceBarIndex(score) {
+  const groups = voiceGroups(score);
+  const polyphonic = groups.some(group => group.bars.length > 1);
+  const index = new Map();
+  groups.forEach((group, i) => {
+    for (const bar of group.bars) {
+      const label = 'Bar '+(i+1)+(polyphonic ? ' · Voice '+(bar.voice ?? 1) : '');
+      index.set(bar.id, {bar,label});
+    }
+  });
+  return index;
+}
+
+function voiceRuns(score) {
+  // A melody may cross a barline only if its next voice bar begins immediately.
+  // Implicit silence from an absent or shorter part separates scanner phrases.
+  const last = new Map(), runs = [];
+  voiceGroups(score).forEach(({bars}, slot) => {
+    const durations = bars.map(bar => boundaries(bar).at(-1));
+    const longest = Math.max(...durations);
+    bars.forEach((bar, i) => {
+      const voice = bar.voice ?? 1, previous = last.get(voice);
+      let run = previous?.bars;
+      if (!previous || previous.slot + 1 !== slot || previous.short) {
+        run = [];
+        runs.push(run);
+      }
+      run.push(bar);
+      last.set(voice, {bars:run, slot, short:durations[i] < longest});
+    });
+  });
+  return runs;
+}
+
+export function describeRange(score, range, index = sourceBarIndex(score)) {
+  const item = index.get(range.measure_id);
+  if (!item) return 'Removed bar';
+  const ticks = boundaries(item.bar);
   const first = ticks.indexOf(range.start), last = ticks.indexOf(range.end);
-  if (first < 0 || last < 0) return `Bar ${i+1} · review positions`;
-  if (first === 0 && last === ticks.length - 1) return `Bar ${i+1}`;
-  return `Bar ${i+1} · ${first+1 === last ? 'event '+last : 'events '+(first+1)+'–'+last}`;
+  const label = item.label;
+  if (first < 0 || last < 0) return label+' · review positions';
+  if (first === 0 && last === ticks.length - 1) return label;
+  return `${label} · ${first+1 === last ? 'event '+last : 'events '+(first+1)+'–'+last}`;
 }
 
 export function covers(range, bar, index) {
@@ -32,6 +69,17 @@ export function covers(range, bar, index) {
 // Partial replacements keep all untargeted events, their durations and their span endpoints.
 // A CTC result can only be distributed across ranges when their written durations agree.
 export function applySnippet(score, ranges, prediction) {
+  const next = new Map();
+  for (const run of voiceRuns(score)) {
+    run.slice(1).forEach((bar, i) => next.set(run[i].id, bar.id));
+  }
+  for (let i=1; i<ranges.length; i++) {
+    const before = ranges[i-1], after = ranges[i];
+    const bar = score.measures.find(member => member.id === before.measure_id);
+    const contiguous = before.measure_id === after.measure_id ? before.end === after.start :
+      bar && next.get(bar.id) === after.measure_id && before.end === boundaries(bar).at(-1) && after.start === 0;
+    if (!contiguous) throw Error('Apply a melody suggestion to a continuous passage in one voice.');
+  }
   const tokens = prediction.filter(token => token !== '|');
   const widths = tokens.map(token => {
     if (!/^(?:[A-G](?:##|bb|#|b)?[0-9]|R):[whqes]$/.test(token)) throw Error('This result contains unsupported notation.');
@@ -82,10 +130,13 @@ export function matchPassages(score, prediction, limit=12) {
   if (!prediction.length || prediction[0]==='|') return found;
   if (prediction.some((token,i)=>token==='|' ? prediction[i-1]==='|' : !scannerToken.test(token))) return found;
   const stream=[];
-  for(const bar of score.measures) {
-    const ticks=boundaries(bar);
-    bar.tokens.forEach((value,i)=>stream.push({value, id:bar.id, start:ticks[i], end:ticks[i+1]}));
-    stream.push({value:'|',id:bar.id});
+  for(const run of voiceRuns(score)) {
+    stream.push({value:null});  // A prediction can never match across voices or silent slots.
+    for (const bar of run) {
+      const ticks=boundaries(bar);
+      bar.tokens.forEach((value,i)=>stream.push({value, id:bar.id, start:ticks[i], end:ticks[i+1]}));
+      stream.push({value:'|',id:bar.id});
+    }
   }
   // Prefix lengths find repeated motifs in linear time, including self-overlapping matches.
   const prefix=Array(prediction.length).fill(0);
