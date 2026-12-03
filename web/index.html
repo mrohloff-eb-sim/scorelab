@@ -34,7 +34,7 @@
           <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option></select>
           <button id="rest" class="tool-text" title="Change selected note to a rest (R)">Rest</button></div>
           <div class="tool-group accidentals"><button class="icon" data-acc="b" aria-label="Set flat" title="Flat">♭</button><button class="icon" data-acc="" aria-label="Set natural pitch" title="Natural">♮</button><button class="icon" data-acc="#" aria-label="Set sharp" title="Sharp">♯</button></div>
-          <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" title="Insert a measure">+ Bar</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
+          <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" title="Insert a measure">+ Bar</button><button id="add-line" class="tool-text" title="Start a new staff line after the selected bar">+ Line</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
         </div>
         <div class="entry-tools" role="group" aria-label="Staff editing modes">
           <div class="entry-modes" role="group" aria-label="Pointer tools">
@@ -48,6 +48,7 @@
             <button type="button" class="mode-btn" id="slur-tool" aria-pressed="false" title="Connect two notes with a phrase slur">Slur</button>
           </div>
           <button type="button" id="chord-at-selection" class="btn small" hidden>Chord at selection</button>
+          <button type="button" id="join-line" class="btn small" title="Remove the manual line break before this bar" hidden>Join previous line</button>
         </div>
         <div class="canvas-wrap">
           <p id="entry-hint" class="entry-hint" role="status">Drag a note up or down for pitch, or sideways to move it.</p>

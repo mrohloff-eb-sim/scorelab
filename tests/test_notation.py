@@ -12,6 +12,47 @@ def serialize(root):
 
 
 class NotationTests(TestCase):
+    def test_explicit_new_system_on_empty_measure_survives_xml_and_transposition(self):
+        score = from_tokens(["C4:q", "|", "|", "D4:q"], "Systems")
+        score["measures"][1]["newSystem"] = True
+        score["measures"][2]["newSystem"] = True
+        moved = transpose(score, 1, 2)
+        root = ET.fromstring(export_xml(moved))
+        measures = root.findall("part/measure")
+        self.assertIsNone(measures[0].find("print"))
+        for measure in measures[1:]:
+            self.assertEqual((measure[0].tag, measure[0].attrib), ("print", {"new-system": "yes"}))
+        self.assertFalse(moved["measures"][1]["tokens"])
+        self.assertEqual(import_xml(serialize(root)), moved)
+
+    def test_system_break_defaults_and_strict_boolean_validation(self):
+        score = from_tokens(["D4:q", "|", "E4:q"], "Ordinary bars")
+        marked = deepcopy(score)
+        marked["measures"][0]["newSystem"] = True
+        marked["measures"][1]["newSystem"] = False
+        self.assertEqual(validate_score(marked), score)
+        self.assertEqual(export_xml(marked), export_xml(score))
+        for invalid in ("yes", 1, None):
+            marked["measures"][0]["newSystem"] = invalid
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "boolean"):
+                validate_score(marked)
+
+    def test_import_page_start_and_print_only_layout(self):
+        score = from_tokens(["F4:q", "|", "G4:q", "|", "A4:q"], "Pagination")
+        root = ET.fromstring(export_xml(score))
+        first, second, third = root.findall("part/measure")
+        first.insert(0, ET.fromstring('<print new-system="yes" new-page="yes"/>'))
+        second.insert(0, ET.fromstring('<print new-page="yes"/>'))
+        third.insert(0, ET.fromstring('<print new-system="no"><system-layout/></print>'))
+        score["measures"][1]["newSystem"] = True
+        imported = import_xml(serialize(root))
+        self.assertEqual(imported, score)
+        self.assertEqual(ET.fromstring(export_xml(imported)).findall(".//print")[0].attrib, {"new-system": "yes"})
+        # A break within a held phrase cannot be encoded as a before-bar flag.
+        third.append(ET.fromstring('<print new-system="yes"/>'))
+        with self.assertRaisesRegex(ValueError, "start of a measure"):
+            import_xml(serialize(root))
+
     def test_partial_bars_and_roundtrip_keep_editable_data(self):
         # The opening bar is an anacrusis. A title can contain XML punctuation.
         score = from_tokens(["|", "Eb4:e", "|", "C##5:h", "R:s", "Dbb5:e", "|"], "A & B")

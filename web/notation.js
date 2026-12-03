@@ -222,7 +222,7 @@ function measureLayout(measure, fifths, barTicks) {
     if (chord) lastChordRight = center + Math.max(12, Array.from(chord.symbol).length * 8.5);
     anchors.push({ at, center });
   }
-  return { id: measure.id, entries, chords, anchors, length, upper, lower,
+  return { id: measure.id, newSystem: measure.newSystem === true, entries, chords, anchors, length, upper, lower,
     width: Math.max(108, center + 12, lastNoteX + 20, lastChordRight + 5) };
 }
 
@@ -495,7 +495,9 @@ export class StaffEditor {
     let used = 0;
     let current = [];
     for (const measure of layouts) {
-      if (current.length && used + measure.width + headerWidth(score, systems.length === 0) > systemWidth) {
+      // Honor explicit line breaks at every zoom level. Additional measures wrap to fit as usual.
+      const needsWrap = used + measure.width + headerWidth(score, systems.length === 0) > systemWidth;
+      if (current.length && (measure.newSystem || needsWrap)) {
         systems.push(current);
         used = 0;
         current = [];

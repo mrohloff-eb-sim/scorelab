@@ -30,6 +30,7 @@ Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTor
 
 ## Entering and moving notation
 
+- To start a new staff line, select the last bar you want on the current line and choose **+ Line**. The next bar moves to the start of the new line. At the end of the score, this creates an empty bar for new notes. Select the first bar of a manually started line and choose **Join previous line** to remove the break.
 - Switch on **Place notes**, choose a duration, and click the desired staff line or space. Continue clicking to write more notes. **Esc** returns to **Select**.
 - In **Select**, drag a note sideways to change its position in the musical sequence or vertically to change its pitch. Hold **Alt** and press **←** or **→** to move the selected event one position at a time. Moving into another bar requires room in that bar.
 - Choose **Chord** and click above the desired beat. Type a chord such as `Am`, `F#m7`, or `G7/B` and press **Enter**. A chord belongs to a position in the bar; moving a melody note leaves the chord on that beat. `H` is accepted for B natural and `Bb` means B flat.
@@ -42,7 +43,7 @@ Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTor
 |---|---|
 | Input and source review | Multipage PDF and single-frame PNG, JPEG, TIFF, BMP and WebP. Page replacement, reordering, automatic five-line staff location and hand-drawn crops. Images retain their original upload plus a normalized preview. |
 | Editor | Single treble-clef melody, notes and rests, chord symbols, ties, phrase slurs, whole to sixteenth durations, measure editing, one key and one time signature, autosave with revision conflicts, playback, import of plain/compressed MusicXML and plain MusicXML export. |
-| Score interchange | Keeps title, spelled events and their durations, chord symbols and their positions, ties, slurs, measures, meter and key. Layout and beaming are regenerated. Unsupported musical notation such as polyphonic voices, stacked chord notes, lyrics, tuplets or mid-score key changes is rejected on import. |
+| Score interchange | Keeps title, spelled events and their durations, chord symbols and their positions, ties, slurs, measures, meter and key. Manual staff-line breaks are preserved. Other spacing and beaming are regenerated. Unsupported musical notation such as polyphonic voices, stacked chord notes, lyrics, tuplets or mid-score key changes is rejected on import. |
 | Scanner | Staff-level convolutional encoder, bidirectional LSTM, CTC decoding and rule-based page layout. The bundled weights learned natural pitches C4–A5, rests, eighth/quarter/half durations and barlines from generated examples. Sharps/flats exist in the training vocabulary for future labeled data. |
 | Research | Reproducible synthetic datasets, opt-in verified real crops, grouped splits, versioned candidate models and controlled comparisons. Real-photo and handwriting accuracy still needs measurement. |
 

@@ -1,7 +1,8 @@
 """Editable, single-voice treble notation and its MusicXML interchange format.
 
 The score keeps the title, bars, pitches, rests, durations, chord symbols,
-slurs, ties and a single key/time signature. Import regenerates layout, bar labels, beaming and
+slurs, ties, explicit system starts and a single key/time signature.
+Import regenerates page layout, bar labels, beaming and
 courtesy accidentals. Credits, composer, part labels and instrument sound are
 descriptive metadata outside the model. Unsupported musical markings raise an
 error so a scan can be reviewed or entered manually without losing information.
@@ -70,7 +71,7 @@ def validate_score(score) -> dict:
     measures = []
     ids = set()
     for number, bar in enumerate(score["measures"], 1):
-        if not isinstance(bar, dict) or set(bar) - {"chords"} != {"id", "tokens"}:
+        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem"} != {"id", "tokens"}:
             raise ValueError(f"Measure {number} needs an id and tokens.")
         bar_id = bar["id"]
         if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
@@ -86,6 +87,12 @@ def validate_score(score) -> dict:
         if total > capacity:
             raise ValueError(f"Measure {number} is too long for {beats}/{beat_type}.")
         measure = {"id": bar_id, "tokens": list(bar["tokens"])}
+        new_system = bar.get("newSystem", False)
+        if type(new_system) is not bool:
+            raise ValueError(f"Measure {number}: newSystem must be a boolean.")
+        if new_system and number > 1:
+            # The first measure already starts a system. Persist only actual breaks.
+            measure["newSystem"] = True
         chords = normalize_chords(bar.get("chords", []), capacity)
         if chords:
             measure["chords"] = chords
@@ -195,6 +202,8 @@ def export_xml(score) -> str:
         if sum(DURATIONS[_token(t)[3]] for t in bar["tokens"]) < score["beats"] * 16 // score["beat_type"]:
             attrs["implicit"] = "yes"
         measure = ET.SubElement(part, "measure", attrs)
+        if bar.get("newSystem"):
+            ET.SubElement(measure, "print", {"new-system": "yes"})
         if number == 1:
             attributes = ET.SubElement(measure, "attributes")
             _child(attributes, "divisions", 4)
@@ -407,6 +416,7 @@ def import_xml(data: bytes) -> dict:
         bar_id = _bar_id(measure, index)
         events = []
         chords = []
+        new_system = False
         cursor = 0  # Absolute sixteenths from this barline, regardless of XML divisions.
         try:
             _allowed(measure, {"attributes", "note", "print", "barline", "harmony"})
@@ -420,13 +430,23 @@ def import_xml(data: bytes) -> dict:
                     cursor += DURATIONS[_token(token)[3]]
                 elif item.tag == "harmony":
                     chords.append(read_harmony(item, cursor, state["divisions"]))
+                elif item.tag == "print":
+                    # A page break starts a new system. The model stores the staff
+                    # break alone so paper size can change without altering phrasing.
+                    flags = (item.get("new-system", "no"), item.get("new-page", "no"))
+                    if any(flag not in ("yes", "no") for flag in flags):
+                        raise ValueError("MusicXML system and page break attributes must be yes or no.")
+                    if "yes" in flags:
+                        if cursor:
+                            raise ValueError("Only system breaks at the start of a measure are supported.")
+                        new_system = True
                 elif item.tag == "barline":
                     # Decorative bar styles may be regenerated, repeat/ending
                     # information changes performance and must be preserved.
                     _allowed(item, {"bar-style"})
         except ValueError as exc:
             raise ValueError(f"Measure {index}: {exc}") from exc
-        measures.append({"id": bar_id, "tokens": events, "chords": chords})
+        measures.append({"id": bar_id, "tokens": events, "chords": chords, "newSystem": new_system})
     title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
     return validate_score({"title": title, "fifths": state["fifths"], "beats": state["beats"],
                            "beat_type": state["beat_type"], "measures": measures, "spans": span_marks.finish()})

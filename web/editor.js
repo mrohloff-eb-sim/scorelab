@@ -83,6 +83,7 @@ function paint() {
   if(!score.measures.some(bar=>bar.id===selected.measureId))selected={measureId:score.measures[0].id,index:-1};
   const bar=currentBar();
   selected.index=Math.min(selected.index,bar.tokens.length-1);
+  $('join-line').hidden=!bar.newSystem || barIndex()===0;
   $('score-title').value=score.title;$('paper-title').textContent=score.title;
   const duration=(mode==='note'||mode==='rest')?nextDuration:(bar.tokens[selected.index]?.split(':')[1]||nextDuration);
   $('duration').value=duration;
@@ -187,9 +188,11 @@ function history(backwards) {
   const source=backwards?undoStack:redoStack,destination=backwards?redoStack:undoStack;
   if(!source.length)return;
   destination.push({score:clone(detail.score),selection:{...selected}});
+  const previousMeasure=selected.measureId;
   const old=source.pop();detail.score=old.score;selected=old.selection;
   if(spanStart){mode='select';spanStart=null;staff.setMode('select');}
   scheduleSave();paint();inspector.refreshSelection();
+  if(previousMeasure!==selected.measureId)revealSelectedMeasure();
 }
 
 function scheduleSave() {
@@ -385,12 +388,56 @@ function addBar() {
     score.measures.splice(barIndex()+1,0,bar);selected={measureId:bar.id,index:-1};
   });
 }
+function revealSelectedMeasure() {
+  const targetId=selected.measureId;
+  // Wait for the new SVG layout, then expose the bar within the scrollable paper.
+  requestAnimationFrame(()=>{
+    if(selected.measureId!==targetId)return;
+    const groups=$('staff').querySelectorAll('[data-system] > g[data-measure-id]');
+    const target=Array.from(groups).find(group=>group.dataset.measureId===targetId);
+    target?.firstElementChild?.scrollIntoView({block:'nearest',inline:'nearest'});
+  });
+}
+function addLine() {
+  if(!detail || lock || conflicted)return;
+  const next=detail.score.measures[barIndex()+1];
+  if(next?.newSystem) {
+    // Reusing a line that is already present is a navigation action, not an edit.
+    if(mode==='tie'||mode==='slur')setMode('select');
+    select(next.id,-1);
+  } else {
+    edit(score=>{
+      let destination=next;
+      if(!destination) {
+        destination={id:freshId(),tokens:[]};
+        score.measures.push(destination);
+      }
+      destination.newSystem=true;
+      selected={measureId:destination.id,index:-1};
+    });
+  }
+  $('staff').focus({preventScroll:true});
+  revealSelectedMeasure();
+}
+function joinLine() {
+  if(!detail || !currentBar().newSystem)return;
+  edit(()=>{delete currentBar().newSystem;});
+  $('staff').focus({preventScroll:true});
+  revealSelectedMeasure();
+}
 function removeEvent() {
   edit(score=>{
     const bar=currentBar();
     if(selected.index>=0){spliceTokens(score,bar.id,selected.index,1);selected.index=Math.min(selected.index,bar.tokens.length-1);}
-    else if(score.measures.length===1){bar.tokens=[];delete bar.chords;}
-    else {const target=barIndex();score.measures.splice(target,1);selected={measureId:score.measures[Math.min(target,score.measures.length-1)].id,index:-1};}
+    else if(score.measures.length===1){bar.tokens=[];delete bar.chords;delete bar.newSystem;}
+    else {
+      const target=barIndex();
+      score.measures.splice(target,1);
+      // Keep the following music on its line when its first bar is removed.
+      if(target>0 && bar.newSystem && score.measures[target])score.measures[target].newSystem=true;
+      delete score.measures[0].newSystem;
+      selected={measureId:score.measures[Math.min(target,score.measures.length-1)].id,index:-1};
+    }
   });
 }
 function selectNeighbor(direction) {
@@ -464,8 +511,12 @@ const inspector=new SourcePanel($('source-panel'), {
       const previous=i<count?score.measures[start+i]:null;
       const bar={id:previous?.id||freshId(),tokens:values};
       if(previous?.chords)bar.chords=previous.chords;
+      if(previous?.newSystem)bar.newSystem=true;
       return bar;
     });
+    const following=score.measures[start+count];
+    const removed=score.measures.slice(start+bars.length,start+count);
+    if(following && removed.some(bar=>bar.newSystem))following.newSystem=true;
     score.measures.splice(start,count,...bars);selected={measureId:bars[0].id,index:-1};
   })
 });
@@ -571,6 +622,7 @@ $('duration').onchange=()=>{
 };
 $('rest').onclick=()=>replacePitch('R');
 $('add-note').onclick=()=>insertToken(inKey('C',4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
+$('add-line').onclick=addLine;$('join-line').onclick=joinLine;
 for(const btn of document.querySelectorAll('[data-acc]'))btn.onclick=()=>{
   const pitch=currentBar().tokens[selected.index]?.split(':')[0];
   if(!pitch || pitch==='R'){notice('Select a pitched note.');return;}
