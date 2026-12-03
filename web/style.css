@@ -8,3 +8,12 @@ dialog{border:1px solid var(--line);border-radius:12px;max-width:min(420px,95vw)
 @media(max-width:1050px){.layout{grid-template-columns:145px minmax(0,1fr) 260px}.library{padding-inline:8px}.sourcepanel{padding:21px 10px}.score-head{flex-wrap:wrap}.head-actions{margin-left:auto}.paper{min-height:310px}}
 @media(max-width:850px){.layout{grid-template-columns:minmax(0,1fr) 250px}.library{grid-column:1/-1;flex-direction:row;align-items:center;gap:12px;border:0;border-bottom:1px solid var(--line);padding:6px 12px}.library-head{gap:10px;margin:0}.library h2{font-size:13px}.library-foot{display:none}#score-list{display:flex;overflow:auto;gap:5px;flex:1}.score-item{width:auto;max-width:180px;padding:5px}.score-glyph{width:18px;height:21px}.score-head{padding-top:17px}}
 @media(max-width:650px){.masthead{height:52px;padding:0 12px}.mast-right{font-size:10px}.layout{display:flex;flex-direction:column}.library{order:0}.layout main{width:100%}.sourcepanel{border:0;border-top:1px solid var(--line);padding:15px}.sourcepanel .preview img{max-height:400px}.bottom-actions{padding-bottom:14px}.score-head{padding-bottom:12px}.paper{min-height:230px}.canvas-wrap{padding-top:10px}.paper-scroll{min-height:160px}.toolrow{padding-inline:8px}.tool-group{padding-right:3px}.icon{min-width:27px}.masthead .studio{font-size:12px}}
+
+/* Persistent mode labels make musical entry possible with a pointer, touch or keyboard. */
+.entry-tools { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; padding: 7px clamp(12px,2.1vw,36px); border-bottom: 1px solid var(--line); background: #fafaf5; }
+.entry-modes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+.mode-btn { padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; color: var(--muted); line-height: 1.4; }
+.mode-btn[aria-pressed="true"] { color: #76301f; background: #f7e3d8; }
+.entry-hint { color: var(--muted); margin: 0 0 10px; font-size: 12px; }
+.chord-timing { font-variant-numeric: tabular-nums; }
+@media (max-width:650px) { .entry-tools { padding: 6px 10px; gap: 4px; } .mode-btn { padding-inline: 6px; } }

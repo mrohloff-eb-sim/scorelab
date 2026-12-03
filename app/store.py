@@ -1,5 +1,6 @@
 """Small transactional store for one local ScoreLab workspace."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
@@ -103,7 +104,13 @@ def check_revision(row, revision):
 def save(db, sid, revision, document):
     row = current(db, sid)
     check_revision(row, revision)
-    if json.loads(row["document"]) != document:
+    previous = json.loads(row["document"])
+    if previous != document:
+        old_marks, new_marks = measure_marks(previous), measure_marks(document)
+        changed = {mid for mid in old_marks if old_marks[mid] != new_marks.get(mid)}
+        if changed:
+            # One multi-bar crop may become stale when only one of its measures changes.
+            withdraw_contributions(db, sid, changed)
         # Keep the exact original for imports, autosaves, scientific review, and editions.
         next_rev = revision + 1
         db.execute("INSERT INTO revisions VALUES (?,?,?)", (sid, next_rev, json.dumps(document)))
@@ -111,13 +118,58 @@ def save(db, sid, revision, document):
                    (next_rev, document["title"], sid))
     return detail(db, sid)
 
-def signature(doc, bar):
-    # A key or meter change also invalidates a prior match against the original.
-    return json.dumps([doc["fifths"], doc["beats"], doc["beat_type"], bar["tokens"]])
+
+
+@dataclass(frozen=True)
+class MeasureMark:
+    signature: str
+    annotated: bool
+
+
+def measure_marks(doc):
+    """Describe the written content on each bar, including arcs that pass over it."""
+    bars = doc["measures"]
+    order = {bar["id"]: index for index, bar in enumerate(bars)}
+    arcs = [[] for _ in bars]
+    for span in doc.get("spans", []):
+        start, end = span["start"], span["end"]
+        first, last = order[start["measureId"]], order[end["measureId"]]
+        for index in range(first, last + 1):
+            # Include both ends and their relative positions across systems/measures.
+            arcs[index].append((span["kind"], start["measureId"], start["index"],
+                                end["measureId"], end["index"], first - index, last - index))
+    result = {}
+    for i, bar in enumerate(bars):
+        payload = [doc["fifths"], doc["beats"], doc["beat_type"], bar["tokens"]]
+        chords = sorted((chord["at"], chord["symbol"]) for chord in bar.get("chords", []))
+        annotated = bool(chords or arcs[i])
+        if annotated:
+            payload.append([chords, sorted(arcs[i])])
+        # Preserve the exact historic signature for bars without annotations.
+        result[bar["id"]] = MeasureMark(json.dumps(payload), annotated)
+    return result
 
 
 def active_anchors(db, sid, document):
-    signatures = {bar["id"]: signature(document, bar) for bar in document["measures"]}
+    marks = measure_marks(document)
     rows = db.execute("SELECT * FROM anchors WHERE score_id=?", (sid,))
     return {r["measure_id"]: {"page_id": r["page_id"], "box": json.loads(r["box"])}
-            for r in rows if r["notation"] == signatures.get(r["measure_id"])}
+            for r in rows if r["measure_id"] in marks and r["notation"] == marks[r["measure_id"]].signature}
+
+
+def withdraw_contributions(db, sid, measure_ids=(), *, page_id=None, keep=None):
+    """Drop affected training labels; source verification is managed separately."""
+    from research.feedback import attach_store
+    if not attach_store(db):
+        return
+    if page_id is not None:
+        db.execute("DELETE FROM feedback.examples WHERE score_id=? AND page_id=?", (sid, page_id))
+        return
+    affected = set(measure_ids)
+    rows = db.execute("SELECT page_id, measures FROM feedback.examples WHERE score_id=?", (sid,))
+    obsolete = []
+    for row in rows:
+        key = (row["page_id"], row["measures"])
+        if key != keep and affected.intersection(json.loads(row["measures"])):
+            obsolete.append((sid, *key))
+    db.executemany("DELETE FROM feedback.examples WHERE score_id=? AND page_id=? AND measures=?", obsolete)

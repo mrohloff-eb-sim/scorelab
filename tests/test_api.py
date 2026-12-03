@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from app import main
+from research.feedback import reviewed_rows
 
 
 def staff_image():
@@ -84,6 +85,80 @@ class WorkspaceTests(unittest.TestCase):
                                     files={"file": ("clearer.png", staff_image(), "image/png")})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotEqual(response.json()["pages"][-1]["id"], first["id"])
+        self.assertEqual(reviewed_rows(self.root), [])
+
+    def confirm(self, page, mids, revision, consent=True):
+        response = self.client.post(self.url + "/verify", json={
+            "page_id": page["id"], "box": [0, 0, 380, 100], "measure_ids": mids,
+            "revision": revision, "consent": consent,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def save_doc(self, doc, revision):
+        response = self.client.put(self.url, json={"revision": revision, "score": doc})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_annotated_source_chords_invalidate_overlapping_training_ranges(self):
+        doc = self.score["score"]
+        page = self.upload()
+        mids = [b["id"] for b in doc["measures"]]
+        self.assertTrue(self.confirm(page, mids[:2], 1)["saved"])
+        # A title change and a chord on a different measure preserve this transcription.
+        doc["title"] = "Annotated melody"
+        doc["measures"][2]["chords"] = [{"at": 0, "symbol": "F/A"}]
+        edited = self.save_doc(doc, 1)
+        self.assertEqual(set(edited["anchors"]), set(mids[:2]))
+        self.assertEqual(len(reviewed_rows(self.root)), 1)
+        doc["measures"][1]["chords"] = [{"at": 0, "symbol": "Bb7"}]
+        edited = self.save_doc(doc, 2)
+        self.assertEqual(set(edited["anchors"]), {mids[0]})
+        self.assertEqual(reviewed_rows(self.root), [])
+        result = self.confirm(page, [mids[1]], 3)
+        self.assertTrue(result["did_verify"])
+        self.assertFalse(result["training_eligible"])
+        self.assertFalse(result["saved"])
+        self.assertIn(mids[1], self.client.get(self.url).json()["anchors"])
+        self.assertEqual(reviewed_rows(self.root), [])
+
+    def test_spans_invalidate_both_ends_and_intermediate_measures(self):
+        doc = self.score["score"]
+        mids = [b["id"] for b in doc["measures"]]
+        page = self.upload()
+        # The adjacent end/start notes now have the same pitch for the cross-bar tie.
+        doc["measures"][0]["tokens"][-1] = "D4:q"
+        edited = self.save_doc(doc, 1)
+        self.confirm(page, mids, edited["revision"])
+        doc["spans"] = [{"kind": "tie", "start": {"measureId": mids[0], "index": 3},
+                          "end": {"measureId": mids[1], "index": 0}}]
+        edited = self.save_doc(doc, 2)
+        self.assertEqual(set(edited["anchors"]), set(mids[2:]))
+        self.assertFalse(self.confirm(page, mids[:2], 3)["training_eligible"])
+        doc["spans"].append({"kind": "slur", "start": {"measureId": mids[0], "index": 0},
+                             "end": {"measureId": mids[2], "index": 0}})
+        edited = self.save_doc(doc, 3)
+        self.assertEqual(set(edited["anchors"]), {mids[3]})
+        # Verify the intermediate bar, then alter the distant endpoint of its overpassing arc.
+        self.assertFalse(self.confirm(page, [mids[1]], 4)["saved"])
+        doc["spans"][-1]["end"]["index"] = 1
+        edited = self.save_doc(doc, 4)
+        self.assertEqual(set(edited["anchors"]), {mids[3]})
+        self.assertEqual(reviewed_rows(self.root), [])
+
+    def test_local_reverification_withdraws_prior_contribution_and_keeps_anchor(self):
+        doc = self.score["score"]
+        mids = [b["id"] for b in doc["measures"]]
+        page = self.upload()
+        self.assertTrue(self.confirm(page, mids[:2], 1)["saved"])
+        self.assertTrue(self.confirm(page, [mids[3]], 1)["saved"])
+        result = self.confirm(page, [mids[1]], 1, consent=False)
+        self.assertTrue(result["did_verify"])
+        self.assertFalse(result["saved"])
+        self.assertEqual(set(result["anchors"]), {mids[0], mids[1], mids[3]})
+        rows = reviewed_rows(self.root)
+        self.assertEqual(len(rows), 1)
+        self.assertIn(mids[3], rows[0]["measures"])
 
     def test_compressed_xml_and_revision_guard(self):
         source = self.client.get(self.url + "/xml").content

@@ -36,7 +36,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.2.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -62,6 +62,10 @@ class NewScore(BaseModel):
 class Edit(BaseModel):
     revision: int = Field(ge=1)
     score: dict
+
+
+class ChordInput(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
 
 
 class Order(BaseModel):
@@ -94,8 +98,12 @@ def model_path():
 
 @lru_cache(maxsize=4)
 def model_hash(path, mtime_ns, size):
+    # Stream the checkpoint in bounded chunks; Python 3.10 supports this SHA-256 API.
+    digest = hashlib.sha256()
     with open(path, "rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()[:12]
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()[:12]
 
 
 def model_info():
@@ -109,6 +117,13 @@ def model_info():
 @app.get("/api/status")
 def status():
     return model_info()
+
+
+@app.post("/api/chords/normalize")
+def normalize_chord(body: ChordInput):
+    # Preview the same spelling that validation, transposition and MusicXML will use.
+    from .chords import normalize_symbol
+    return {"symbol": normalize_symbol(body.symbol)}
 
 
 @app.get("/api/scores")
@@ -273,6 +288,7 @@ def replace_page(sid: str, pid: str, file: UploadFile = File(...)):
         raise HTTPException(422, "Choose one image or a one-page PDF for replacement.")
     with store.connect(DATA, write=True) as db:
         old = page_data(db, sid, pid)
+        store.withdraw_contributions(db, sid, page_id=pid)
         db.execute("DELETE FROM pages WHERE id=?", (pid,))
         insert_pages(db, sid, name, data, pages, old["position"])
         return store.detail(db, sid)
@@ -328,14 +344,24 @@ def verify(sid: str, body: Confirmation):
             tokens.extend(m["tokens"])
             tokens.append("|")
         image = source_image(db, sid, body)
-        saved = record_example(DATA, image=image, page_id=body.page_id, score_id=sid,
-            box=body.box, measure_ids=body.measure_ids, revision=body.revision,
-            tokens=tokens, consent=body.consent)
+        marks = store.measure_marks(doc)
+        from scanner.dataset import TOKEN_ID
+        # The scanner cannot label a harmony symbol or even a slur passing over this crop.
+        eligible = (not any(marks[mid].annotated for mid in body.measure_ids)
+                    and all(token in TOKEN_ID for token in tokens))
+        contributing = body.consent and eligible
+        keep = (body.page_id, json.dumps(sorted(body.measure_ids))) if contributing else None
+        store.withdraw_contributions(db, sid, body.measure_ids, keep=keep)
+        saved = False
+        if contributing:
+            saved = record_example(DATA, image=image, page_id=body.page_id, score_id=sid,
+                box=body.box, measure_ids=body.measure_ids, revision=body.revision,
+                tokens=tokens, consent=True, connection=db)
         for bar in selected:
             db.execute("INSERT OR REPLACE INTO anchors VALUES (?,?,?,?,?)", (
-                sid, bar["id"], body.page_id, json.dumps(body.box), store.signature(doc, bar)))
+                sid, bar["id"], body.page_id, json.dumps(body.box), marks[bar["id"]].signature))
         anchors = store.active_anchors(db, sid, doc)
-    return {"saved": saved, "did_verify": True, "anchors": anchors}
+    return {"saved": saved, "did_verify": True, "training_eligible": eligible, "anchors": anchors}
 
 
 app.mount("/", StaticFiles(directory=BASE / "web", html=True), name="editor")

@@ -217,7 +217,12 @@ export class SourcePanel {
     opt.append(check,el('span','Contribute this verified region to scanner training.'));
     const verify=this.button('Verify against original',async()=>{
       const result=await this.actions.verify(page.id,this.region,this.range,this.consent);
-      this.actions.notice(result.saved?'Source region verified and added to training.':'Source region verified.');
+      // The score can be verified even when its written markings exceed the scanner vocabulary.
+      if(this.consent && result.training_eligible===false) {
+        this.actions.notice('Source region verified. The current scanner cannot train on these markings.');
+      } else {
+        this.actions.notice(result.saved?'Source region verified and added to training.':'Source region verified.');
+      }
     });
     verify.disabled=!this.region;
     root.append(opt,verify);

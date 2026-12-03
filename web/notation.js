@@ -175,29 +175,55 @@ function signatureAccidentals(fifths) {
   return Object.fromEntries(letters.slice(0, Math.abs(fifths)).map(pitch => [pitch[0], fifths >= 0 ? "#" : "b"]));
 }
 
-function measureLayout(measure, fifths) {
+function measureLayout(measure, fifths, barTicks) {
   const localAccidentals = {};
   const key = signatureAccidentals(fifths);
-  let cursor = 12;
+  const chords = [...(measure.chords || [])].sort((a, b) => a.at - b.at);
+  const entries = [];
+  let tick = 0;
   let upper = -54;
   let lower = 15;
-  const entries = [];
   for (const [index, raw] of measure.tokens.entries()) {
     const token = parseToken(raw);
     if (!token) continue;
     const scopedPitch = token.letter + token.octave;
     const lastAccidental = localAccidentals[scopedPitch] ?? key[token.letter] ?? "";
     const showAccidental = token.letter && token.accidental !== lastAccidental;
-    const space = (showAccidental ? 12 : 0) + 10;
     const y = token.step === null ? -20 : noteY(0, token.step);
-    entries.push({ ...token, index, center: cursor + space, y, showAccidental });
+    entries.push({ ...token, index, at: tick, y, showAccidental });
+    tick += BEATS[token.duration] * 4;
     if (token.letter) localAccidentals[scopedPitch] = token.accidental;
     // Leave room for short stems on ledger lines without pushing ordinary systems apart.
     upper = Math.min(upper, y - (y > -20 ? 35 : 8));
     lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
-    cursor += space + 13 + Math.min(20, BEATS[token.duration] * 4);
   }
-  return { id: measure.id, entries, width: Math.max(108, cursor + 11), upper, lower };
+
+  // Put the notation and chord lane on the same variable-spaced musical timeline.
+  // Chord syllables and note accidentals get room wherever they actually occur.
+  const length = Math.max(1, barTicks, tick);
+  const notesAt = new Map(entries.map(entry => [entry.at, entry]));
+  const chordsAt = new Map(chords.map(chord => [chord.at, chord]));
+  const ticks = [...new Set([0, ...notesAt.keys(), ...chordsAt.keys(), length])].sort((a, b) => a - b);
+  const anchors = [];
+  let center = 21;
+  let lastChordRight = 0;
+  let lastNoteX = -40;
+  for (const at of ticks) {
+    if (anchors.length) {
+      const elapsed = at - anchors[anchors.length - 1].at;
+      center += Math.max(7, Math.min(60, elapsed * 6.2));
+    }
+    const note = notesAt.get(at);
+    const chord = chordsAt.get(at);
+    if (note) center = Math.max(center, lastNoteX + 25 + (note.showAccidental ? 12 : 0));
+    if (chord) center = Math.max(center, lastChordRight + 6);
+    if (at === 0 && note?.showAccidental) center = Math.max(32, center);
+    if (note) { note.center = center; lastNoteX = center; }
+    if (chord) lastChordRight = center + Math.max(12, Array.from(chord.symbol).length * 8.5);
+    anchors.push({ at, center });
+  }
+  return { id: measure.id, entries, chords, anchors, length, upper, lower,
+    width: Math.max(108, center + 12, lastNoteX + 20, lastChordRight + 5) };
 }
 
 function ledgerLines(parent, x, baseline, step, color = INK) {
@@ -230,17 +256,17 @@ function drawFlag(parent, x, y, up, count, color) {
   }
 }
 
-function drawNote(parent, entry, measure, selected) {
+function drawNote(parent, entry, measure, selected, editingMode) {
   const { x, y, step, duration, index } = entry;
   const isRest = step === null;
   const color = selected ? ACCENT : INK;
   const group = shape(parent, "g", {
     "data-measure-id": measure.id, "data-note-index": index,
     "aria-label": `${entry.pitch} ${({ w: "whole", h: "half", q: "quarter", e: "eighth", s: "sixteenth" })[duration]}`,
-    style: `cursor:${isRest ? "pointer" : "ns-resize"};touch-action:${isRest ? "auto" : "none"}`,
+    style: `cursor:${editingMode === "select" ? "grab" : "crosshair"};touch-action:none`,
   });
   const title = shape(group, "title");
-  title.textContent = isRest ? "Rest" : `${entry.pitch} · drag to change pitch`;
+  title.textContent = isRest ? "Rest · drag sideways to move" : `${entry.pitch} · drag up or down for pitch, sideways to move`;
   if (selected) shape(group, "rect", { x: x - 11.5, y: y - 10, width: 23, height: 20, rx: 5, fill: ACCENT, opacity: 0.12 });
   if (isRest) {
     if (duration === "w" || duration === "h") {
@@ -288,12 +314,116 @@ function headerWidth(score, first) {
   return 36 + Math.abs(score.fifths || 0) * 11 + (first ? (score.beats > 9 || score.beat_type > 9 ? 37 : 27) : 0);
 }
 
+// Convert between the click position and the sixteenth-note grid, interpolating
+// between engraved anchors so chords on offbeats also line up with the notes.
+function interpolate(anchors, value, input, output) {
+  const end = anchors.findIndex(anchor => anchor[input] >= value);
+  if (end === 0) return anchors[0][output];
+  if (end < 0) return anchors[anchors.length - 1][output];
+  const a = anchors[end - 1];
+  const b = anchors[end];
+  const progress = (value - a[input]) / (b[input] - a[input]);
+  return a[output] + progress * (b[output] - a[output]);
+}
+
+function timeAt(measure, x) {
+  return Math.max(0, Math.min(measure.barTicks - 1, Math.round(interpolate(measure.anchors, x, "x", "at"))));
+}
+
+function insertionX(measure, index) {
+  const before = measure.entries[index - 1];
+  const after = measure.entries[index];
+  if (before && after) return (before.x + after.x) / 2;
+  if (after) return (measure.x + after.x) / 2;
+  if (before) return (measure.right + before.x) / 2;
+  return measure.anchors[0].x;
+}
+
+function drawChords(parent, measure, active) {
+  if (active) {
+    // The soft guide is visible only while adding harmony. Each dot is a beat.
+    const lane = shape(parent, "g", { "pointer-events": "none" });
+    line(lane, measure.x + 3, measure.chordY + 4, measure.right - 4, measure.chordY + 4, "#dce1dc", 0.7);
+    for (let at = 0; at < measure.barTicks; at += measure.beatTicks) {
+      shape(lane, "circle", { cx: interpolate(measure.anchors, at, "at", "x"), cy: measure.chordY + 4, r: 1.4, fill: "#82948a" });
+    }
+  }
+  for (const chord of measure.chords) {
+    const x = interpolate(measure.anchors, chord.at, "at", "x") - 4;
+    const g = shape(parent, "g", {
+      "data-chord-at": chord.at, "data-measure-id": measure.id, role: "button", tabindex: 0,
+      "aria-label": `Edit chord ${chord.symbol} in measure ${measure.ordinal}`,
+      style: "cursor:pointer",
+    });
+    shape(g, "rect", { x: x - 2, y: measure.chordY - 14, width: Math.max(16, Array.from(chord.symbol).length * 8.5 + 6), height: 20, fill: "none", "pointer-events": "all" });
+    const text = shape(g, "text", { x, y: measure.chordY, fill: INK, "font-family": "system-ui,sans-serif", "font-size": 13, "font-weight": 650 });
+    text.textContent = chord.symbol;
+  }
+}
+
+function arcRibbon(parent, x1, y1, x2, y2, outer, direction, attributes) {
+  const w = x2 - x1;
+  if (w < 2) return;
+  const xA = x1 + w * 0.24;
+  const xB = x2 - w * 0.24;
+  const centerY = (y1 + y2) / 2;
+  const yA = outer + (y1 - centerY) * 0.45;
+  const yB = outer + (y2 - centerY) * 0.45;
+  // Two cubic curves form a tapered, filled engraving stroke with fine ends.
+  const inside = direction * 2.1;
+  const d = `M${x1} ${y1} C${xA} ${yA} ${xB} ${yB} ${x2} ${y2} C${xB} ${yB - inside} ${xA} ${yA - inside} ${x1} ${y1} Z`;
+  shape(parent, "path", { ...attributes, fill: INK, d });
+}
+
+function drawSpans(parent, spans, byId, rows) {
+  const group = shape(parent, "g", { "pointer-events": "none", "aria-label": "Ties and slurs" });
+  spans.forEach((span, spanIndex) => {
+    const startMeasure = byId.get(span.start?.measureId);
+    const endMeasure = byId.get(span.end?.measureId);
+    const start = startMeasure?.entries[span.start?.index];
+    const end = endMeasure?.entries[span.end?.index];
+    if (!start || !end || start.step === null || end.step === null) return;
+    // Curves generally bow away from the stems. A tie sits close to the heads;
+    // a slur encompasses the intervening phrase and clears its extreme pitches.
+    const direction = (start.step + end.step) / 2 < HEAD_BASELINE + 4 ? 1 : -1;
+    const endpointPadding = span.kind === "tie" ? 7 : 9;
+    for (let rowIndex = startMeasure.rowIndex; rowIndex <= endMeasure.rowIndex; rowIndex++) {
+      const row = rows[rowIndex];
+      const firstSegment = rowIndex === startMeasure.rowIndex;
+      const lastSegment = rowIndex === endMeasure.rowIndex;
+      const x1 = firstSegment ? start.x + 4 : row.left + 2;
+      const x2 = lastSegment ? end.x - 4 : row.right - 4;
+      const inside = row.measures.flatMap(m => m.entries).filter(n => n.step !== null && n.x >= x1 && n.x <= x2);
+      const leftStep = span.kind === "tie" ? start.step : (inside[0]?.step ?? start.step);
+      const rightStep = span.kind === "tie" ? end.step : (inside.at(-1)?.step ?? end.step);
+      const y1 = (firstSegment ? start.y : noteY(row.baseline, leftStep)) + direction * endpointPadding;
+      const y2 = (lastSegment ? end.y : noteY(row.baseline, rightStep)) + direction * endpointPadding;
+      const depth = span.kind === "tie" ? Math.min(12, 4 + (x2 - x1) / 14) : Math.min(24, 8 + (x2 - x1) / 13);
+      let outer = (y1 + y2) / 2 + direction * depth;
+      if (span.kind === "slur" && inside.length) {
+        const farthest = direction > 0 ? Math.max(...inside.map(n => n.y)) : Math.min(...inside.map(n => n.y));
+        outer = direction > 0 ? Math.max(outer, farthest + 15) : Math.min(outer, farthest - 15);
+      }
+      arcRibbon(group, x1, y1, x2, y2, outer, direction, {
+        "data-span-kind": span.kind, "data-span-index": spanIndex, "data-span-system": rowIndex + 1,
+      });
+    }
+  });
+}
+
 /** Compact monophonic staff with native SVG hit targets and data-level editing callbacks. */
 export class StaffEditor {
-  constructor(svg, { select, repitch }) {
+  constructor(svg, { select, repitch, insert, move, editChord }) {
     this.svg = svg;
     this.select = select;
     this.repitch = repitch;
+    this.insert = insert;
+    this.move = move;
+    this.editChord = editChord;
+    this.mode = "select";
+    this.entryDuration = "q";
+    this.byId = new Map();
+    this.preview = null;
     this.width = 0;
     this.layout = [];
     this.drag = null;
@@ -305,6 +435,16 @@ export class StaffEditor {
     svg.addEventListener("pointerdown", event => this.pointerDown(event));
     svg.addEventListener("pointermove", event => this.pointerMove(event));
     svg.addEventListener("pointerup", event => this.pointerUp(event));
+    svg.addEventListener("pointerleave", () => { if (!this.drag) this.clearPreview(); });
+    svg.addEventListener("keydown", event => {
+      const chord = event.target.closest("[data-chord-at]");
+      if (chord && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.editChord?.(chord.dataset.measureId, Number(chord.dataset.chordAt));
+      }
+      if (event.key === "Escape") this.cancelDrag();
+    });
     svg.addEventListener("pointercancel", () => this.cancelDrag());
     svg.addEventListener("lostpointercapture", () => this.cancelDrag());
     // Reflow whole measures on resize, leaving very dense measures horizontally scrollable.
@@ -312,6 +452,24 @@ export class StaffEditor {
       if (this.score && this.availableWidth() !== this.width) this.render(this.score, this.selection);
     });
     this.observer.observe(svg.parentElement);
+  }
+
+  setMode(mode) {
+    if (this.mode === mode || !["select", "note", "rest", "chord"].includes(mode)) return;
+    this.cancelDrag();
+    this.mode = mode;
+    this.svg.dataset.mode = mode;
+    this.svg.style.cursor = mode === "select" ? "default" : "crosshair";
+    if (this.score) this.render(this.score, this.selection);
+  }
+
+  setEntryDuration(duration) {
+    if (BEATS[duration]) this.entryDuration = duration;
+  }
+
+  clearPreview() {
+    this.preview?.remove();
+    this.preview = null;
   }
 
   availableWidth() {
@@ -327,7 +485,10 @@ export class StaffEditor {
     this.selection = selection || {};
     this.width = this.availableWidth();
     const margin = 12;
-    const layouts = score.measures.map(measure => measureLayout(measure, score.fifths || 0));
+    const beatTicks = 16 / score.beat_type;
+    const barTicks = Math.max(1, Math.round(score.beats * beatTicks));
+    const layouts = score.measures.map(measure => measureLayout(measure, score.fifths || 0, barTicks));
+    const hasSpans = Boolean(score.spans?.length);
     const naturalWidth = Math.max(this.width, ...layouts.map((measure, i) => measure.width + 2 * margin + headerWidth(score, i === 0)));
     const systemWidth = naturalWidth - 2 * margin;
     const systems = [];
@@ -344,34 +505,46 @@ export class StaffEditor {
     }
     if (current.length) systems.push(current);
     this.svg.replaceChildren();
+    this.preview = null;
     this.layout = [];
+    this.byId = new Map();
+    const rows = [];
     let top = 7;
     systems.forEach((system, rowIndex) => {
       const first = rowIndex === 0;
       const header = headerWidth(score, first);
       const high = Math.min(-55, ...system.map(measure => measure.upper));
       const low = Math.max(18, ...system.map(measure => measure.lower));
-      const baseline = top - high + 14;
-      const bottom = baseline + low;
+      const chordLane = this.mode === "chord" || system.some(measure => measure.chords.length);
+      const chordY = top + 31;
+      const baseline = top - high + 14 + (chordLane ? 24 : 0) + (hasSpans ? 12 : 0);
+      const bottom = baseline + low + (hasSpans ? 15 : 0);
       let x = margin + header;
       const total = system.reduce((sum, measure) => sum + measure.width, 0);
       const scale = (systemWidth - header) / total;
       const row = shape(this.svg, "g", { "data-system": rowIndex + 1 });
+      const rowLayout = { baseline, left: x, right: naturalWidth - margin, measures: [] };
+      rows.push(rowLayout);
       for (let n = 0; n < 5; n++) line(row, margin, baseline - 10 * n, naturalWidth - margin, baseline - 10 * n, "#64716e", 0.85);
       drawHeader(row, margin + 2, baseline, score, first);
       system.forEach(measure => {
         const w = measure.width * scale;
         const chosen = this.selection.measureId === measure.id;
-        const m = shape(row, "g", { "data-measure-id": measure.id, style: "cursor:pointer" });
+        const m = shape(row, "g", { "data-measure-id": measure.id, style: `cursor:${this.mode === "select" ? "pointer" : "crosshair"}` });
         shape(m, "rect", { x, y: top, width: w, height: bottom - top, fill: chosen && this.selection.index < 0 ? ACCENT : "none", "pointer-events": "all", opacity: chosen && this.selection.index < 0 ? 0.075 : 1 });
         const label = shape(m, "text", { x: x + 4, y: top + 10, fill: chosen ? ACCENT : "#78847f", "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
         label.textContent = String(this.layout.length + 1);
-        const positioned = { ...measure, x, right: x + w, baseline, top, bottom, entries: [] };
+        const anchors = measure.anchors.map(anchor => ({ at: anchor.at, x: x + anchor.center * scale }));
+        const positioned = { ...measure, x, right: x + w, baseline, top, bottom, entries: [],
+          ordinal: this.layout.length + 1, rowIndex, chordY, chordLane, barTicks, beatTicks, anchors };
+        rowLayout.measures.push(positioned);
+        this.byId.set(measure.id, positioned);
         for (const entry of measure.entries) {
           const note = { ...entry, x: x + entry.center * scale, y: baseline + entry.y };
           positioned.entries.push(note);
-          drawNote(m, note, positioned, chosen && this.selection.index === entry.index);
+          drawNote(m, note, positioned, chosen && this.selection.index === entry.index, this.mode);
         }
+        if (chordLane) drawChords(m, positioned, this.mode === "chord");
         const last = this.layout.length === layouts.length - 1;
         if (last) line(m, x + w - 4.5, baseline - 40, x + w - 4.5, baseline);
         line(m, x + w, baseline - 40, x + w, baseline, INK, last ? 3 : 1.1);
@@ -380,6 +553,7 @@ export class StaffEditor {
       });
       top = bottom + 17;
     });
+    if (hasSpans) drawSpans(this.svg, score.spans, this.byId, rows);
     const h = Math.ceil(top);
     this.svg.setAttribute("viewBox", `0 0 ${naturalWidth} ${h}`);
     this.svg.style.width = "100%";
@@ -411,60 +585,136 @@ export class StaffEditor {
     if (!point) return null;
     const measure = this.layout.find(m => point.x >= m.x && point.x <= m.right && point.y >= m.top && point.y <= m.bottom);
     if (!measure) return null;
-    const entry = measure.entries.find(note => Math.abs(note.x - point.x) <= 13 && point.y >= Math.min(note.y - 11, measure.baseline - 42) && point.y <= Math.max(note.y + 12, measure.baseline + 6));
+    // In entry mode the vertical coordinate means pitch. A rest or note at
+    // this X can be replaced even when the pointer lies far above its head.
+    const slot = measure.entries.find(note => Math.abs(note.x - point.x) <= 12);
+    const onEntry = slot && point.y >= Math.min(slot.y - 11, measure.baseline - 42) && point.y <= Math.max(slot.y + 12, measure.baseline + 6);
     const next = measure.entries.find(note => note.x > point.x);
     const insertIndex = next ? next.index : measure.entries.length;
-    return { measureId: measure.id, index: entry?.index ?? -1, insertIndex, pitch: this.pitchAt(point.y, measure, insertIndex) };
+    return { measureId: measure.id, index: onEntry ? slot.index : -1,
+      hitIndex: slot?.index ?? -1, insertIndex, at: timeAt(measure, point.x),
+      pitch: this.pitchAt(point.y, measure, slot?.index ?? insertIndex) };
   }
 
   pointerDown(event) {
     if (event.button !== 0 || !event.isPrimary) return;
     const hit = this.hitTest(event.clientX, event.clientY);
     if (!hit) return;
-    const measure = this.layout.find(m => m.id === hit.measureId);
-    const entry = measure.entries.find(note => note.index === hit.index);
+    this.clearPreview();
     this.svg.focus({ preventScroll: true });
-    if (entry && entry.step !== null) {
-      this.drag = { measure, entry, pointerId: event.pointerId, startY: event.clientY, pitch: entry.pitch };
+    const chord = event.target.closest("[data-chord-at]");
+    const measure = this.byId.get(hit.measureId);
+    const entry = measure.entries[hit.index];
+    const action = chord || this.mode === "chord" ? "chord" : this.mode;
+    if (action !== "select" || entry) {
+      this.drag = { action, measure, entry, pointerId: event.pointerId,
+        startX: event.clientX, startY: event.clientY, pitch: entry?.pitch,
+        chordAt: chord ? Number(chord.dataset.chordAt) : hit.at };
       this.svg.setPointerCapture(event.pointerId);
       event.preventDefault();
     }
-    this.select(hit.measureId, hit.index);
+    if (action === "select") this.select(hit.measureId, hit.index, event);
+    else this.previewEntry(hit);
+  }
+
+  marker(measure, x) {
+    line(this.preview, x, measure.baseline - 44, x, measure.baseline + 6, ACCENT, 1.6);
+    shape(this.preview, "path", { d: `M${x - 3.5} ${measure.baseline - 46}h7l-3.5 4z`, fill: ACCENT });
+  }
+
+  previewEntry(hit) {
+    this.clearPreview();
+    if (!hit || this.mode === "select") return;
+    const measure = this.byId.get(hit.measureId);
+    this.preview = shape(this.svg, "g", { "pointer-events": "none", "data-entry-preview": this.mode });
+    if (this.mode === "chord") {
+      const x = interpolate(measure.anchors, hit.at, "at", "x");
+      line(this.preview, x, measure.chordY + 1, x, measure.chordY + 8, ACCENT, 2);
+      return;
+    }
+    const slot = measure.entries[hit.hitIndex];
+    const x = slot?.x ?? insertionX(measure, hit.insertIndex);
+    this.marker(measure, x);
+    const duration = this.entryDuration;
+    if (this.mode === "rest") {
+      if (REST_GLYPHS[duration]) glyph(this.preview, REST_GLYPHS[duration], x - 7.5, measure.baseline - 1, 0.038, ACCENT);
+      else shape(this.preview, "rect", { x: x - 7, y: measure.baseline - (duration === "w" ? 30 : 24), width: 14, height: 4, fill: ACCENT });
+      return;
+    }
+    this.previewPitch(measure, x, hit.pitch, duration);
+  }
+
+  previewPitch(measure, x, pitch, duration) {
+    const step = parseToken(pitch + ":q").step;
+    const y = noteY(measure.baseline, step);
+    ledgerLines(this.preview, x, measure.baseline, step, ACCENT);
+    drawHead(this.preview, x, y, duration, ACCENT);
+    const text = shape(this.preview, "text", { x: x + 10, y: y - 9, fill: ACCENT, "font-size": 11, "font-weight": "bold", "font-family": "system-ui,sans-serif" });
+    text.textContent = pitch;
   }
 
   pointerMove(event) {
     const drag = this.drag;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
-    const start = this.point(event.clientX, drag.startY);
+    if (!drag) {
+      if (this.mode !== "select" && event.pointerType !== "touch") this.previewEntry(this.hitTest(event.clientX, event.clientY));
+      return;
+    }
+    if (drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (drag.action !== "select") {
+      // A substantial pan cancels tap-to-insert, particularly on touchscreens.
+      if (Math.hypot(dx, dy) > 10) drag.cancelled = true;
+      return;
+    }
+    if (!drag.axis && Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
+    if (!drag.axis) drag.axis = !drag.entry.letter || (this.move && Math.abs(dx) >= Math.abs(dy)) ? "move" : "pitch";
+    this.clearPreview();
+    this.preview = shape(this.svg, "g", { "pointer-events": "none", "data-drag-preview": drag.axis });
+    if (drag.axis === "move") {
+      drag.drop = this.hitTest(event.clientX, event.clientY);
+      if (drag.drop) {
+        const destination = this.byId.get(drag.drop.measureId);
+        this.marker(destination, insertionX(destination, drag.drop.insertIndex));
+      }
+      return;
+    }
+    // Preserve the grab offset, so dragging a long stem changes pitch by the
+    // same amount as dragging its notehead. Snap only the musical Y coordinate.
+    const start = this.point(drag.startX, drag.startY);
     const current = this.point(event.clientX, event.clientY);
     if (!start || !current) return;
-    drag.moved = true;
-    const relativeY = drag.entry.y + current.y - start.y;
-    const target = this.pitchAt(relativeY, drag.measure, drag.entry.index);
-    const step = parseToken(target + ":q").step;
-    drag.pitch = step === drag.entry.step ? drag.entry.pitch : target;
-    drag.ghost?.remove();
-    drag.ghost = shape(this.svg, "g", { "pointer-events": "none" });
-    const y = noteY(drag.measure.baseline, step);
-    ledgerLines(drag.ghost, drag.entry.x, drag.measure.baseline, step, ACCENT);
-    drawHead(drag.ghost, drag.entry.x, y, drag.entry.duration, ACCENT);
-    const text = shape(drag.ghost, "text", { x: drag.entry.x + 11, y: y - 8, fill: ACCENT, "font-size": 11, "font-weight": "bold", "font-family": "system-ui,sans-serif" });
-    text.textContent = drag.pitch;
+    const target = this.pitchAt(drag.entry.y + current.y - start.y, drag.measure, drag.entry.index);
+    const sameStep = parseToken(target + ":q").step === drag.entry.step;
+    drag.pitch = sameStep ? drag.entry.pitch : target;
+    this.previewPitch(drag.measure, drag.entry.x, drag.pitch, drag.entry.duration);
   }
 
   pointerUp(event) {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    const hit = this.hitTest(event.clientX, event.clientY);
     this.cancelDrag();
-    if (drag.moved && drag.pitch !== drag.entry.pitch) this.repitch(drag.measure.id, drag.entry.index, drag.pitch);
+    if (drag.cancelled) return;
+    if (drag.action === "chord") {
+      if (hit?.measureId === drag.measure.id) this.editChord?.(drag.measure.id, drag.chordAt);
+    } else if (drag.action === "note" || drag.action === "rest") {
+      if (hit?.measureId === drag.measure.id) this.insert?.(hit.measureId, hit.insertIndex, drag.action === "rest" ? "R" : hit.pitch, hit.hitIndex);
+    } else if (drag.axis === "move" && hit) {
+      const sameBar = hit.measureId === drag.measure.id;
+      // The target index refers to the destination before removing the source.
+      if (!sameBar || ![drag.entry.index, drag.entry.index + 1].includes(hit.insertIndex)) {
+        this.move?.(drag.measure.id, drag.entry.index, hit.measureId, hit.insertIndex);
+      }
+    } else if (drag.axis === "pitch" && drag.pitch !== drag.entry.pitch) {
+      this.repitch(drag.measure.id, drag.entry.index, drag.pitch);
+    }
   }
 
   cancelDrag() {
     const drag = this.drag;
     this.drag = null;
-    if (!drag) return;
-    drag.ghost?.remove();
-    if (this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
+    this.clearPreview();
+    if (drag && this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
   }
 }

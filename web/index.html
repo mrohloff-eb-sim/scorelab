@@ -36,7 +36,21 @@
           <div class="tool-group accidentals"><button class="icon" data-acc="b" aria-label="Set flat" title="Flat">♭</button><button class="icon" data-acc="" aria-label="Set natural pitch" title="Natural">♮</button><button class="icon" data-acc="#" aria-label="Set sharp" title="Sharp">♯</button></div>
           <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" title="Insert a measure">+ Bar</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
         </div>
+        <div class="entry-tools" role="group" aria-label="Staff editing modes">
+          <div class="entry-modes" role="group" aria-label="Pointer tools">
+            <button type="button" class="mode-btn" id="select-tool" aria-pressed="true" title="Select and move notes (Esc)">Select</button>
+            <button type="button" class="mode-btn" id="entry-notes" aria-pressed="false" title="Click a staff line or space to enter a note">Place notes</button>
+            <button type="button" class="mode-btn" id="entry-rests" aria-pressed="false" title="Click the staff to place a rest">Place rests</button>
+            <button type="button" class="mode-btn" id="chord-tool" aria-pressed="false" title="Place or change a chord above the staff">Chord</button>
+          </div>
+          <div class="entry-modes" role="group" aria-label="Note connections">
+            <button type="button" class="mode-btn" id="tie-tool" aria-pressed="false" title="Tie two consecutive notes of the same pitch">Tie</button>
+            <button type="button" class="mode-btn" id="slur-tool" aria-pressed="false" title="Connect two notes with a phrase slur">Slur</button>
+          </div>
+          <button type="button" id="chord-at-selection" class="btn small" hidden>Chord at selection</button>
+        </div>
         <div class="canvas-wrap">
+          <p id="entry-hint" class="entry-hint" role="status">Drag a note up or down for pitch, or sideways to move it.</p>
           <div class="canvas-tools"><div id="score-summary">Score</div><div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><output id="zoom-level">100%</output><button id="zoom-in" aria-label="Zoom in">+</button></div></div>
           <div class="paper-scroll" id="paper-scroll">
             <article id="paper" class="paper"><div class="paper-title" id="paper-title"></div><svg id="staff" role="group" aria-label="Editable musical notation" tabindex="0"></svg></article>

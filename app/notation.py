@@ -1,7 +1,7 @@
 """Editable, single-voice treble notation and its MusicXML interchange format.
 
-The score keeps the title, ordered bars, pitches, rests, durations and a single
-key/time signature. Import regenerates print layout, bar labels, beaming and
+The score keeps the title, bars, pitches, rests, durations, chord symbols,
+slurs, ties and a single key/time signature. Import regenerates layout, bar labels, beaming and
 courtesy accidentals. Credits, composer, part labels and instrument sound are
 descriptive metadata outside the model. Unsupported musical markings raise an
 error so a scan can be reviewed or entered manually without losing information.
@@ -13,6 +13,9 @@ from fractions import Fraction
 import re
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
+
+from .chords import normalize_chords, read_harmony, transpose_symbol, write_harmony
+from .spans import SpanExporter, SpanImporter, normalize_spans
 
 
 LETTERS = "CDEFGAB"
@@ -45,7 +48,7 @@ def _token(value):
 def validate_score(score) -> dict:
     """Check all events, preserve measure IDs, and return a detached score."""
     fields = {"title", "fifths", "beats", "beat_type", "measures"}
-    if not isinstance(score, dict) or set(score) != fields:
+    if not isinstance(score, dict) or set(score) - {"spans"} != fields:
         raise ValueError("A score needs title, fifths, beats, beat_type and measures.")
     title = score["title"]
     if not isinstance(title, str) or not title.strip():
@@ -67,7 +70,7 @@ def validate_score(score) -> dict:
     measures = []
     ids = set()
     for number, bar in enumerate(score["measures"], 1):
-        if not isinstance(bar, dict) or set(bar) != {"id", "tokens"}:
+        if not isinstance(bar, dict) or set(bar) - {"chords"} != {"id", "tokens"}:
             raise ValueError(f"Measure {number} needs an id and tokens.")
         bar_id = bar["id"]
         if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
@@ -82,8 +85,16 @@ def validate_score(score) -> dict:
         total = sum(DURATIONS[_token(event)[3]] for event in bar["tokens"])
         if total > capacity:
             raise ValueError(f"Measure {number} is too long for {beats}/{beat_type}.")
-        measures.append({"id": bar_id, "tokens": list(bar["tokens"])})
-    return {"title": title, "fifths": fifths, "beats": beats, "beat_type": beat_type, "measures": measures}
+        measure = {"id": bar_id, "tokens": list(bar["tokens"])}
+        chords = normalize_chords(bar.get("chords", []), capacity)
+        if chords:
+            measure["chords"] = chords
+        measures.append(measure)
+    result = {"title": title, "fifths": fifths, "beats": beats, "beat_type": beat_type, "measures": measures}
+    spans = normalize_spans(score.get("spans", []), measures)
+    if spans:
+        result["spans"] = spans
+    return result
 
 
 def from_tokens(tokens: list[str], title: str) -> dict:
@@ -118,6 +129,17 @@ def from_tokens(tokens: list[str], title: str) -> dict:
     return validate_score({"title": title, "fifths": 0, "beats": 4, "beat_type": 4, "measures": measures})
 
 
+def _shift_pitch(letter, accidental, octave, steps, semitones):
+    """Keep the diatonic spelling for notes, chord roots and slash basses."""
+    old_step = LETTERS.index(letter)
+    new_octave, new_step = divmod(7 * octave + old_step + steps, 7)
+    sounding = octave * 12 + NATURAL[old_step] + ALTER[accidental or ""] + semitones
+    new_alter = sounding - (new_octave * 12 + NATURAL[new_step])
+    if new_alter not in SPELLING:
+        raise ValueError(f"Transposing {letter}{accidental or ''} exceeds the double-accidental range.")
+    return f"{LETTERS[new_step]}{SPELLING[new_alter]}", new_octave
+
+
 def transpose(score, steps: int, semitones: int) -> dict:
     """Move by a spelled interval; a major second is (1 staff step, 2 semitones)."""
     result = validate_score(score)
@@ -128,19 +150,22 @@ def transpose(score, steps: int, semitones: int) -> dict:
     if not -7 <= new_key <= 7:
         raise ValueError("This spelling needs more than seven key-signature accidentals. Choose another interval spelling.")
     result["fifths"] = new_key
+
+    def shift_class(letter, accidental):
+        pitch, _ = _shift_pitch(letter, accidental, 0, steps, semitones)
+        return pitch
+
     for bar in result["measures"]:
+        for chord in bar.get("chords", []):
+            chord["symbol"] = transpose_symbol(chord["symbol"], shift_class)
         for index, event in enumerate(bar["tokens"]):
             letter, accidental, octave_text, duration = _token(event)
             if letter is None:  # Rests carry no pitch.
                 continue
-            octave = int(octave_text)
-            old_step = LETTERS.index(letter)
-            new_octave, new_step = divmod(7 * octave + old_step + steps, 7)
-            sounding = octave * 12 + NATURAL[old_step] + ALTER[accidental or ""] + semitones
-            new_alter = sounding - (new_octave * 12 + NATURAL[new_step])
-            if not 0 <= new_octave <= 9 or new_alter not in SPELLING:
-                raise ValueError(f"Transposing {event} exceeds the supported octave or double-accidental range.")
-            bar["tokens"][index] = f"{LETTERS[new_step]}{SPELLING[new_alter]}{new_octave}:{duration}"
+            pitch, new_octave = _shift_pitch(letter, accidental, int(octave_text), steps, semitones)
+            if not 0 <= new_octave <= 9:
+                raise ValueError(f"Transposing {event} exceeds the supported octave range.")
+            bar["tokens"][index] = f"{pitch}{new_octave}:{duration}"
     return result
 
 
@@ -162,6 +187,7 @@ def export_xml(score) -> str:
     _child(ET.SubElement(part_list, "score-part", {"id": "P1"}), "part-name", "Music")
     part = ET.SubElement(root, "part", {"id": "P1"})
     key_alters = _key_alters(score["fifths"])
+    span_marks = SpanExporter(score.get("spans", []), score["measures"])
     for number, bar in enumerate(score["measures"], 1):
         # Encode user IDs as XML-safe IDs and recover them when reimporting.
         encoded = urlsafe_b64encode(bar["id"].encode()).decode().rstrip("=")
@@ -179,8 +205,12 @@ def export_xml(score) -> str:
             clef = ET.SubElement(attributes, "clef")
             _child(clef, "sign", "G")
             _child(clef, "line", 2)
+        # A harmony offset from the measure start can also fall within a held
+        # note or in a bar where no melody notes have yet been entered.
+        for chord in bar.get("chords", []):
+            write_harmony(measure, chord)
         previous = {}
-        for event in bar["tokens"]:
+        for index, event in enumerate(bar["tokens"]):
             letter, accidental, octave, duration = _token(event)
             note = ET.SubElement(measure, "note")
             display = None
@@ -198,9 +228,11 @@ def export_xml(score) -> str:
                     display = ACCIDENTALS[alter]
                 previous[letter, octave] = alter
             _child(note, "duration", DURATIONS[duration])
+            span_marks.write_ties(note, bar["id"], index)
             _child(note, "type", TYPE[duration])
             if display is not None:
                 _child(note, "accidental", display)
+            span_marks.write_notations(note, bar["id"], index)
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode()
 
@@ -307,7 +339,7 @@ def _read_attrs(node, state, initial):
 
 
 def _read_note(note, state):
-    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "accidental", "stem", "staff", "beam"})
+    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "accidental", "stem", "staff", "beam", "tie", "notations"})
     if note.get("print-object") == "no" or any(name in note.attrib for name in ("attack", "release", "dynamics", "end-dynamics", "pizzicato")):
         raise ValueError("Hidden events and note playback overrides are unsupported.")
     if _text(note, "staff", False) not in (None, "1"):
@@ -370,22 +402,31 @@ def import_xml(data: bytes) -> dict:
     _allowed(part, {"measure"})
     state = {"fifths": 0, "beats": 4, "beat_type": 4, "divisions": None, "voice": None}
     measures = []
+    span_marks = SpanImporter()
     for index, measure in enumerate(part, 1):
+        bar_id = _bar_id(measure, index)
         events = []
+        chords = []
+        cursor = 0  # Absolute sixteenths from this barline, regardless of XML divisions.
         try:
-            _allowed(measure, {"attributes", "note", "print", "barline"})
+            _allowed(measure, {"attributes", "note", "print", "barline", "harmony"})
             for item in measure:
                 if item.tag == "attributes":
                     _read_attrs(item, state, index == 1 and not events)
                 elif item.tag == "note":
-                    events.append(_read_note(item, state))
+                    token = _read_note(item, state)
+                    span_marks.read_note(item, bar_id, len(events))
+                    events.append(token)
+                    cursor += DURATIONS[_token(token)[3]]
+                elif item.tag == "harmony":
+                    chords.append(read_harmony(item, cursor, state["divisions"]))
                 elif item.tag == "barline":
                     # Decorative bar styles may be regenerated, repeat/ending
                     # information changes performance and must be preserved.
                     _allowed(item, {"bar-style"})
         except ValueError as exc:
             raise ValueError(f"Measure {index}: {exc}") from exc
-        measures.append({"id": _bar_id(measure, index), "tokens": events})
+        measures.append({"id": bar_id, "tokens": events, "chords": chords})
     title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
     return validate_score({"title": title, "fifths": state["fifths"], "beats": state["beats"],
-                           "beat_type": state["beat_type"], "measures": measures})
+                           "beat_type": state["beat_type"], "measures": measures, "spans": span_marks.finish()})

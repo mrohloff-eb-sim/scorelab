@@ -1,5 +1,6 @@
 import { StaffEditor } from './notation.js';
 import { SourcePanel } from './sources.js';
+import { dropSpansForMeasures, moveToken, playbackEvents, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
 const $ = id => document.getElementById(id);
@@ -12,9 +13,13 @@ const freshId = () => 'm-'+(globalThis.crypto?.randomUUID?.() || Date.now().toSt
 let detail=null, library=[], selected={measureId:null,index:-1}, undoStack=[], redoStack=[];
 let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false;
 let changeId=0, zoom=100, toastTimer, nextDuration='q', audio=null, stopTimer=null;
+let mode='select', spanStart=null, modalGeneration=0;
 const staff = new StaffEditor($('staff'), {
-  select: (measureId,index)=>select(measureId,index),
-  repitch: (measureId,index,pitch)=>{select(measureId,index);replacePitch(pitch);}
+  select: (measureId,index)=>onStaffSelect(measureId,index),
+  repitch: (measureId,index,pitch)=>{if(mode==='select'){select(measureId,index);replacePitch(pitch);}},
+  insert: (measureId,insertIndex,pitch,hitIndex)=>placeToken(measureId,insertIndex,pitch,hitIndex),
+  move: (fromMeasureId,index,toMeasureId,boundary)=>{if(mode==='select')moveEvent({measureId:fromMeasureId,index},toMeasureId,boundary);},
+  editChord: (measureId,at)=>guard(()=>editChord(measureId,at))
 });
 
 function notice(message) {
@@ -46,6 +51,32 @@ function isValidMusic(score) {
 }
 function setStatus(text) {$('save-status').textContent=text;}
 
+const modeButtons = {select:'select-tool',note:'entry-notes',rest:'entry-rests',chord:'chord-tool',tie:'tie-tool',slur:'slur-tool'};
+function setMode(next) {
+  mode=next;
+  spanStart=null;
+  // A selected pitched note supplies the first endpoint for either connection tool.
+  if((mode==='slur'||mode==='tie') && selected.index>=0 && currentBar().tokens[selected.index]?.[0]!=='R') {
+    spanStart={...selected};
+  }
+  staff.setMode(mode==='slur'||mode==='tie'?'select':mode);
+  paint();
+}
+function refreshMode() {
+  for(const [name,id] of Object.entries(modeButtons))$(id).setAttribute('aria-pressed',String(name===mode));
+  $('chord-at-selection').hidden=mode!=='chord';
+  const hints={
+    select:'Drag a note up or down for pitch, or sideways to move it.',
+    note:'Click a staff line or space to place a note. Click a rest to fill its time.',
+    rest:'Click a position on the staff to place a rest.',
+    chord:'Click above a beat to enter its chord, or click an existing chord to edit it.',
+    tie:spanStart?'Select the neighboring note with the same pitch. Repeat a tie to remove it.':'Select the first of two consecutive notes with the same pitch.',
+    slur:spanStart?'Select the other end of the phrase. Repeat a slur to remove it.':'Select the first note of the phrase.'
+  };
+  $('entry-hint').textContent=hints[mode];
+  staff.setEntryDuration(nextDuration);
+}
+
 function paint() {
   if(!detail)return;
   const score=detail.score;
@@ -53,11 +84,12 @@ function paint() {
   const bar=currentBar();
   selected.index=Math.min(selected.index,bar.tokens.length-1);
   $('score-title').value=score.title;$('paper-title').textContent=score.title;
-  const duration=bar.tokens[selected.index]?.split(':')[1]||nextDuration;
+  const duration=(mode==='note'||mode==='rest')?nextDuration:(bar.tokens[selected.index]?.split(':')[1]||nextDuration);
   $('duration').value=duration;
   $('score-summary').textContent=score.measures.length+' '+(score.measures.length===1?'bar':'bars')+' · '+score.beats+'/'+score.beat_type+' · '+keys[score.fifths+7]+' major key signature';
   $('selection-label').textContent='Bar '+(barIndex()+1)+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
+  refreshMode();
   staff.render(score,selected);
 }
 function drawLibrary() {
@@ -79,11 +111,43 @@ function select(measureId,index) {
   if(moved)inspector.refreshSelection();
 }
 
+function samePoint(a,b) { return a.measureId===b.measureId && a.index===b.index; }
+function onStaffSelect(measureId,index) {
+  if(mode!=='tie' && mode!=='slur'){select(measureId,index);return;}
+  // An endpoint click belongs to the connection tool for the entire pointer gesture.
+  staff.cancelDrag();
+  const bars=detail.score.measures;
+  const bar=bars.find(candidate=>candidate.id===measureId);
+  if(index<0 || !bar || bar.tokens[index]?.[0]==='R'){notice('Select a pitched note.');return;}
+  const clicked={measureId,index};
+  if(!spanStart) {
+    spanStart=clicked;select(measureId,index);return;
+  }
+  if(samePoint(spanStart,clicked)){notice('Select a second note to connect.');return;}
+  // Store endpoints chronologically even if a musician selects the right endpoint first.
+  const a=bars.findIndex(b=>b.id===spanStart.measureId), b=bars.indexOf(bar);
+  const backwards=a>b || (a===b && spanStart.index>index);
+  const span={kind:mode,start:backwards?clicked:spanStart,end:backwards?spanStart:clicked};
+  const spans=detail.score.spans||[];
+  const existing=spans.find(other=>other.kind===span.kind && samePoint(other.start,span.start) && samePoint(other.end,span.end));
+  const error=existing?null:spanProblem(detail.score,span);
+  if(error){notice(error);return;}
+  edit(score=>{
+    if(existing) {
+      score.spans=spans.filter(other=>other!==existing);
+      if(!score.spans.length)delete score.spans;
+    } else score.spans=[...spans,span];
+    selected=clicked;
+  },{explicitSpanEdit:true});
+  setMode('select');
+}
+
 function applyDetail(next,{newSession=false}={}) {
   const switchScore=detail?.id!==next.id;
   detail=next;
   if(newSession||switchScore) {
     stopPlayback();undoStack=[];redoStack=[];dirty=false;conflicted=false;
+    mode='select';spanStart=null;staff.setMode('select');
     selected={measureId:next.score.measures[0].id,index:-1};
     localStorage.setItem('scorelab.selected',next.id);
   }
@@ -94,18 +158,27 @@ function applyDetail(next,{newSession=false}={}) {
   setStatus('Saved · r'+detail.revision);
 }
 
-function edit(operation) {
+function edit(operation,{explicitSpanEdit=false}={}) {
   if(!detail||lock||conflicted)return;
   const snapshot={score:clone(detail.score),selection:{...selected}};
   try {
     operation(detail.score);
     const invalid=isValidMusic(detail.score);
-    if(invalid>=0)throw Error('Bar '+(invalid+1)+' exceeds its meter. Shorten a note or add a new bar.');
+    if(invalid>=0)throw Error('Bar '+(invalid+1)+' is full. Click a rest to fill its time, shorten a note, or use + Bar.');
+    const capacity=detail.score.beats*16/detail.score.beat_type;
+    const outside=detail.score.measures.findIndex(bar=>bar.chords?.some(chord=>chord.at>=capacity));
+    if(outside>=0)throw Error('A chord in bar '+(outside+1)+' falls outside this meter. Move or remove the chord first.');
+    pruneSpans(detail.score);
   } catch(err) {
     detail.score=snapshot.score;selected=snapshot.selection;paint();notice(err.message);return;
   }
   if(JSON.stringify(snapshot.score)===JSON.stringify(detail.score)){paint();return;}
   undoStack.push(snapshot);if(undoStack.length>80)undoStack.shift();
+  const removed=(snapshot.score.spans?.length||0)-(detail.score.spans?.length||0);
+  if(removed>0 && !explicitSpanEdit)notice(removed===1?'A tie or slur lost its endpoint and was removed.':'Removed '+removed+' ties or slurs affected by this edit.');
+  if(!explicitSpanEdit && (mode==='slur'||mode==='tie')) {
+    mode='select';spanStart=null;staff.setMode('select');
+  }
   redoStack=[];scheduleSave();paint();inspector.refreshSelection();
 }
 
@@ -115,6 +188,7 @@ function history(backwards) {
   if(!source.length)return;
   destination.push({score:clone(detail.score),selection:{...selected}});
   const old=source.pop();detail.score=old.score;selected=old.selection;
+  if(spanStart){mode='select';spanStart=null;staff.setMode('select');}
   scheduleSave();paint();inspector.refreshSelection();
 }
 
@@ -165,20 +239,76 @@ async function openScore(id) {
   await locked(async()=>applyDetail(await request('/api/scores/'+id),{newSession:true}));
 }
 
-function modal(title,body,ok='Apply',cancel='Cancel') {
+function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate}={}) {
   // Markup here is fixed by the app. User-generated titles are assigned via input.value.
   const d=$('dialog'),content=$('dialog-content'),actions=$('dialog-actions');
+  const generation=++modalGeneration;
   if(d.open)d.close();
   content.innerHTML='<h2></h2>'+body;content.firstChild.textContent=title;
   actions.replaceChildren();
   const back=document.createElement('button');back.type='button';back.className='btn';back.textContent=cancel;
   const yes=document.createElement('button');yes.type='submit';yes.className='btn primary';yes.textContent=ok;
-  actions.append(back,yes);d.showModal();
+  actions.append(back,yes);prepare?.(content,actions);d.showModal();
   return new Promise(resolve=>{
     let result=null;
     back.onclick=()=>d.close();
-    $('dialog-form').onsubmit=e=>{e.preventDefault();result=new FormData($('dialog-form'));d.close();};
+    $('dialog-form').onsubmit=async e=>{
+      e.preventDefault();
+      const values=new FormData($('dialog-form'));
+      if(validate) {
+        yes.disabled=true;
+        try {await validate(values);}
+        catch(err) {
+          if(d.open && generation===modalGeneration){$('chord-error').textContent=err.message;yes.disabled=false;}
+          return;
+        }
+      }
+      if(d.open && generation===modalGeneration){result=values;d.close();}
+    };
     d.addEventListener('close',()=>resolve(result),{once:true});
+  });
+}
+function tickLabel(at,beatType) {
+  const ticksPerBeat=16/beatType, beat=Math.floor(at/ticksPerBeat)+1, remainder=at%ticksPerBeat;
+  if(!remainder)return 'Beat '+beat;
+  const divisor=[8,4,2,1].find(n=>remainder%n===0 && ticksPerBeat%n===0);
+  return 'Beat '+beat+' + '+(remainder/divisor)+'/'+(ticksPerBeat/divisor);
+}
+async function editChord(measureId,at) {
+  if(!detail || lock || conflicted)return;
+  const score=detail.score, bar=score.measures.find(m=>m.id===measureId);
+  if(!bar)return;
+  const capacity=score.beats*16/score.beat_type;
+  // Chord symbols refer to a beat in the measure even after notes move through that beat.
+  at=Math.max(0,Math.min(capacity-1,Math.round(at)));
+  const existing=bar.chords?.find(item=>item.at===at);
+  const options=Array.from({length:capacity},(_,tick)=>'<option value="'+tick+'">'+tickLabel(tick,score.beat_type)+'</option>').join('');
+  const body='<label for="chord-symbol">Chord symbol</label><input id="chord-symbol" name="symbol" maxlength="40" placeholder="Am, F♯m7, G7/B" autocomplete="off" autofocus><p>H is accepted as B natural. Use B♭ for B flat.</p><label for="chord-tick">Position in bar '+(score.measures.indexOf(bar)+1)+'</label><select class="chord-timing" name="tick" id="chord-tick">'+options+'</select><p class="danger-text" id="chord-error" role="alert"></p>';
+  const values=await modal(existing?'Edit chord symbol':'Add chord symbol',body,'Save chord','Cancel',{
+    prepare(_content,actions) {
+      $('chord-symbol').value=existing?.symbol||'';
+      $('chord-symbol').required=!existing;
+      $('chord-tick').value=String(at);
+      if(existing){
+        const remove=document.createElement('button');remove.type='button';remove.className='btn danger-text';remove.textContent='Remove chord';
+        remove.onclick=()=>{$('chord-symbol').value='';$('dialog-form').requestSubmit();};actions.prepend(remove);
+      }
+    },
+    async validate(form) {
+      const symbol=String(form.get('symbol')).trim();
+      if(!symbol && existing){form.set('symbol','');return;}
+      const tick=Number(form.get('tick'));
+      if(tick!==at && bar.chords?.some(item=>item.at===tick))throw Error('A chord already occupies that beat.');
+      const normalized=await request('/api/chords/normalize','POST',{symbol});
+      form.set('symbol',normalized.symbol);
+    }
+  });
+  if(!values)return;
+  const symbol=String(values.get('symbol')), tick=Number(values.get('tick'));
+  edit(()=>{
+    const chords=(bar.chords||[]).filter(item=>item.at!==at && (!symbol || item.at!==tick));
+    if(symbol)chords.push({at:tick,symbol});
+    if(chords.length)bar.chords=chords.sort((a,b)=>a.at-b.at);else delete bar.chords;
   });
 }
 async function resolveConflict() {
@@ -204,9 +334,50 @@ function insertToken(pitch,hit=null) {
     // Dropping directly on a symbol replaces its pitch and keeps its duration.
     if(hit && hit.index>=0) {
       index=hit.index;bar.tokens[index]=pitch+':'+bar.tokens[index].split(':')[1];
-    } else bar.tokens.splice(index,0,pitch+':'+nextDuration);
+    } else spliceTokens(detail.score,bar.id,index,0,pitch+':'+nextDuration);
     selected={measureId:bar.id,index};
   });
+}
+function placeToken(measureId,insertIndex,pitch,hitIndex=-1) {
+  edit(score=>{
+    const bar=score.measures.find(candidate=>candidate.id===measureId);
+    const occupied=bar.tokens[hitIndex], chosen=lengths[nextDuration];
+    if(occupied?.startsWith('R:')) {
+      // Fill the clicked rest's time. A shorter value leaves real rests for the remaining beats.
+      let end=hitIndex, available=0;
+      while(available<chosen && bar.tokens[end]?.startsWith('R:')) {
+        available+=lengths[bar.tokens[end++].split(':')[1]];
+      }
+      if(available<chosen && end<bar.tokens.length)throw Error('The next note starts before this value would finish. Choose a shorter duration.');
+      const replacement=[pitch+':'+nextDuration];
+      let remaining=available-chosen;
+      for(const [duration,ticks] of Object.entries(lengths)) {
+        while(remaining>=ticks){replacement.push('R:'+duration);remaining-=ticks;}
+      }
+      spliceTokens(score,measureId,hitIndex,end-hitIndex,...replacement);
+      selected={measureId,index:hitIndex};
+    } else if(occupied && occupied.split(':')[1]===nextDuration) {
+      bar.tokens[hitIndex]=pitch+':'+nextDuration;
+      selected={measureId,index:hitIndex};
+    } else {
+      spliceTokens(score,measureId,insertIndex,0,pitch+':'+nextDuration);
+      selected={measureId,index:insertIndex};
+    }
+  });
+}
+function moveEvent(from,toMeasureId,boundary) {
+  edit(score=>{
+    selected=moveToken(score,from,toMeasureId,boundary);
+  });
+}
+function moveAdjacent(direction) {
+  if(selected.index<0){notice('Select a note or rest to move.');return;}
+  const bars=detail.score.measures, bar=currentBar();
+  if(direction<0 && selected.index>0){moveEvent(selected,bar.id,selected.index-1);return;}
+  if(direction>0 && selected.index<bar.tokens.length-1){moveEvent(selected,bar.id,selected.index+2);return;}
+  const neighbor=bars[barIndex()+direction];
+  if(!neighbor){notice(direction>0?'Use + Bar to create a destination after this measure.':'This is the start of the score.');return;}
+  moveEvent(selected,neighbor.id,direction>0?0:neighbor.tokens.length);
 }
 function addBar() {
   edit(score=>{
@@ -217,8 +388,8 @@ function addBar() {
 function removeEvent() {
   edit(score=>{
     const bar=currentBar();
-    if(selected.index>=0){bar.tokens.splice(selected.index,1);selected.index=Math.min(selected.index,bar.tokens.length-1);}
-    else if(score.measures.length===1){bar.tokens=[];}
+    if(selected.index>=0){spliceTokens(score,bar.id,selected.index,1);selected.index=Math.min(selected.index,bar.tokens.length-1);}
+    else if(score.measures.length===1){bar.tokens=[];delete bar.chords;}
     else {const target=barIndex();score.measures.splice(target,1);selected={measureId:score.measures[Math.min(target,score.measures.length-1)].id,index:-1};}
   });
 }
@@ -288,7 +459,13 @@ const inspector=new SourcePanel($('source-panel'), {
     if(!pieces.at(-1).length)pieces.pop();
     if(!pieces.length)throw Error('The scanner returned no notes.');
     const start=barIndex();
-    const bars=pieces.map((values,i)=>({id:i<count&&score.measures[start+i]?score.measures[start+i].id:freshId(),tokens:values}));
+    dropSpansForMeasures(score,score.measures.slice(start,start+count).map(bar=>bar.id));
+    const bars=pieces.map((values,i)=>{
+      const previous=i<count?score.measures[start+i]:null;
+      const bar={id:previous?.id||freshId(),tokens:values};
+      if(previous?.chords)bar.chords=previous.chords;
+      return bar;
+    });
     score.measures.splice(start,count,...bars);selected={measureId:bars[0].id,index:-1};
   })
 });
@@ -302,7 +479,7 @@ function stopPlayback() {
 async function togglePlayback() {
   if(audio){stopPlayback();return;}
   if(!detail)return;
-  const events=detail.score.measures.flatMap(bar=>bar.tokens);
+  const events=playbackEvents(detail.score);
   if(!events.length){notice('Add notes to play this score.');return;}
   const Audio=window.AudioContext||window.webkitAudioContext;
   if(!Audio)throw Error('This browser does not support audio playback.');
@@ -310,9 +487,8 @@ async function togglePlayback() {
   if(audio!==context)return;
   const pitchOffsets={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
   let when=context.currentTime+.04;
-  for(const event of events) {
-    const [pitch,duration]=event.split(':');
-    const seconds=lengths[duration]*.125;
+  for(const {pitch,ticks} of events) {
+    const seconds=ticks*.125;
     if(pitch!=='R') {
       const match=/^([A-G])([#b]*)(\d)$/.exec(pitch);
       const alter=[...match[2]].reduce((n,c)=>n+(c==='#'?1:-1),0);
@@ -372,6 +548,15 @@ $('new-score').onclick=()=>guard(createScore);
 $('undo').onclick=()=>history(true);$('redo').onclick=()=>history(false);
 $('play').onclick=()=>guard(togglePlayback);$('transpose').onclick=()=>guard(transpose);
 $('score-settings').onclick=()=>guard(scoreSettings);$('download').onclick=()=>guard(download);
+for(const [name,id] of Object.entries(modeButtons)) {
+  $(id).onclick=()=>{setMode(mode===name?'select':name);$('staff').focus({preventScroll:true});};
+}
+function chordAtSelection() {
+  const bar=currentBar();
+  const tick=bar.tokens.slice(0,Math.max(0,selected.index)).reduce((total,token)=>total+lengths[token.split(':')[1]],0);
+  return editChord(bar.id,tick);
+}
+$('chord-at-selection').onclick=()=>guard(chordAtSelection);
 $('score-title').onchange=()=>{
   const title=$('score-title').value.trim();
   if(!title){paint();notice('A score needs a title.');return;}
@@ -379,6 +564,7 @@ $('score-title').onchange=()=>{
 };
 $('duration').onchange=()=>{
   nextDuration=$('duration').value;
+  if(mode==='note'||mode==='rest'){staff.setEntryDuration(nextDuration);return;}
   if(selected.index>=0)edit(()=>{
     const bar=currentBar();bar.tokens[selected.index]=bar.tokens[selected.index].split(':')[0]+':'+nextDuration;
   });
@@ -403,7 +589,7 @@ $('staff').ondrop=event=>{
   if(hit)insertToken(kind==='rest'?'R':hit.pitch,hit);
 };
 $('zoom-in').onclick=()=>setZoom(zoom+20);$('zoom-out').onclick=()=>setZoom(zoom-20);
-$('shortcuts').onclick=()=>modal('Keyboard shortcuts','<p>Focus the staff. Use ← and → to select notes, and ↑ and ↓ to move a pitch by one staff position.</p><p>A–G sets the pitch. R enters a rest. With a bar selected, these keys insert a note or rest. Delete removes the selection.</p><p>Use Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z to redo. Drag <b>+ Note</b> or <b>Rest</b> onto the staff to place a symbol.</p>','Done','Close');
+$('shortcuts').onclick=()=>modal('Keyboard shortcuts','<p>Focus the staff. Use ← and → to select a note. ↑ and ↓ change pitch. Alt+← and Alt+→ move the note earlier or later. These moves can cross into an adjacent bar with room.</p><p>A–G sets the pitch and R enters a rest. Delete removes the selection. Use Ctrl/Cmd+Z to undo or Ctrl/Cmd+Shift+Z to redo.</p><p>In Chord mode, press Enter to edit the chord on the selected beat. In Tie or Slur mode, use the arrows to select the second endpoint and Enter to connect. Esc returns to Select.</p>','Done','Close');
 document.addEventListener('keydown',e=>{
   if(!detail||lock||$('dialog').open||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
   if(e.ctrlKey||e.metaKey) {
@@ -412,7 +598,13 @@ document.addEventListener('keydown',e=>{
     return;
   }
   if(!$('staff').contains(e.target))return;
-  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();selectNeighbor(e.key==='ArrowRight'?1:-1);}
+  if(e.key==='Escape'){e.preventDefault();setMode('select');return;}
+  if(e.key==='Enter' && mode==='chord'){e.preventDefault();guard(chordAtSelection);return;}
+  if(e.key==='Enter' && (mode==='slur'||mode==='tie')){e.preventDefault();onStaffSelect(selected.measureId,selected.index);return;}
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+    e.preventDefault();const delta=e.key==='ArrowRight'?1:-1;
+    if(e.altKey)moveAdjacent(delta);else selectNeighbor(delta);
+  }
   else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();stepPitch(e.key==='ArrowUp'?1:-1);}
   else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();removeEvent();}
   else if(e.key.toUpperCase()==='R'){e.preventDefault();replacePitch('R');}

@@ -4,7 +4,7 @@ ScoreLab is a local music-notation editor and an independent optical music recog
 
 ## Run locally
 
-Use Python 3.11 or 3.12. The editor runs in your browser and the server stores revisions and source pages in a local SQLite database. Run these commands from the extracted directory containing this README.
+Use Python 3.10, 3.11 or 3.12. The editor runs in your browser and the server stores revisions and source pages in a local SQLite database. Run these commands from the extracted directory containing this README.
 
 ```bash
 # Create a project environment. On Windows activate it with .venv\Scripts\activate.
@@ -28,17 +28,25 @@ Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTor
 
 `examples/staff.musicxml` contains the reference for the sample. Drop it into a new score to compare the expected notation with your transcription.
 
+## Entering and moving notation
+
+- Switch on **Place notes**, choose a duration, and click the desired staff line or space. Continue clicking to write more notes. **Esc** returns to **Select**.
+- In **Select**, drag a note sideways to change its position in the musical sequence or vertically to change its pitch. Hold **Alt** and press **←** or **→** to move the selected event one position at a time. Moving into another bar requires room in that bar.
+- Choose **Chord** and click above the desired beat. Type a chord such as `Am`, `F#m7`, or `G7/B` and press **Enter**. A chord belongs to a position in the bar; moving a melody note leaves the chord on that beat. `H` is accepted for B natural and `Bb` means B flat.
+- Select a note, choose **Tie** or **Slur**, then click the ending note. A tie joins adjacent notes with the same spelled pitch and plays them as one sustained sound. A slur marks a phrase between two pitched notes. Both can cross barlines. Repeat the same connection to remove it, or use **Undo**.
+- MusicXML export, import and transposition preserve these markings. Transposition also updates chord roots and slash bass notes.
+
 ## What this edition supports
 
 | Area | Implemented scope |
 |---|---|
 | Input and source review | Multipage PDF and single-frame PNG, JPEG, TIFF, BMP and WebP. Page replacement, reordering, automatic five-line staff location and hand-drawn crops. Images retain their original upload plus a normalized preview. |
-| Editor | Single treble-clef melody, notes and rests, whole to sixteenth durations, measure editing, one key and one time signature, autosave with revision conflicts, playback, import of plain/compressed MusicXML and plain MusicXML export. |
-| Score interchange | Keeps title, spelled events, their durations, measures, meter and key. Layout and beaming are regenerated. Unsupported musical notation such as polyphony, chords, lyrics, tuplets, ties or mid-score key changes is rejected on import. |
+| Editor | Single treble-clef melody, notes and rests, chord symbols, ties, phrase slurs, whole to sixteenth durations, measure editing, one key and one time signature, autosave with revision conflicts, playback, import of plain/compressed MusicXML and plain MusicXML export. |
+| Score interchange | Keeps title, spelled events and their durations, chord symbols and their positions, ties, slurs, measures, meter and key. Layout and beaming are regenerated. Unsupported musical notation such as polyphonic voices, stacked chord notes, lyrics, tuplets or mid-score key changes is rejected on import. |
 | Scanner | Staff-level convolutional encoder, bidirectional LSTM, CTC decoding and rule-based page layout. The bundled weights learned natural pitches C4–A5, rests, eighth/quarter/half durations and barlines from generated examples. Sharps/flats exist in the training vocabulary for future labeled data. |
 | Research | Reproducible synthetic datasets, opt-in verified real crops, grouped splits, versioned candidate models and controlled comparisons. Real-photo and handwriting accuracy still needs measurement. |
 
-The editor's range is wider than the bundled model's training set. Scan suggestions can be incomplete or contain a bar-length error. Use the original for reference and correct the notation. This release serves one local user. Configure authentication, per-user storage and a job queue before any shared deployment.
+The bundled scanner reads a single melody. Chord symbols, ties and slurs are entered manually; verified passages containing those annotations are kept out of this model’s training data. Scan suggestions can be incomplete or contain a bar-length error. Use the original for reference and correct the notation. This release serves one local user. Configure authentication, per-user storage and a job queue before any shared deployment.
 
 ## Train your own scanner
 
@@ -94,4 +102,4 @@ The comparison holds the optimizer budget and real validation set constant, pres
 | `models/`, `examples/` | Released checkpoint, evaluation report and a test staff |
 | `tests/` | Regression tests for the API, notation, review data and research tooling |
 
-Run `python -m unittest discover -s tests -v` from the project root. `SCORELAB_DATA` selects another storage location. Its default is the checkout's `data/` directory. Back up this directory to keep original uploads, score revisions, and verified training examples together.
+Run `python -m unittest discover -s tests -v` from the project root. With Node.js available, `node --test tests/test_music_edits.mjs` also checks gesture-related score edits and tie playback. `SCORELAB_DATA` selects another storage location. Its default is the checkout's `data/` directory. Back up this directory to keep original uploads, score revisions, and verified training examples together.
