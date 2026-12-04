@@ -6,8 +6,9 @@ from typing import BinaryIO
 import torch
 from PIL import Image
 
-from .dataset import HEIGHT, VOCAB, collapse_ctc, normalize_staff
+from .dataset import HEIGHT, HORIZONTAL_STRIDE, VOCAB, collapse_ctc, normalized_window, staff_gray
 from .model import MODEL_FORMAT, StaffReader
+from .rhythm import batch_tokens, measure_batches
 
 
 def load_model(checkpoint: Path | BinaryIO, device="cpu") -> StaffReader:
@@ -18,18 +19,44 @@ def load_model(checkpoint: Path | BinaryIO, device="cpu") -> StaffReader:
         raise ValueError(f"{checkpoint} has an incompatible model, vocabulary, or image height")
     model = StaffReader()
     model.load_state_dict(saved["weights"])
+    normalization = saved.get("normalization", "resize-v1")
+    if normalization not in ("resize-v1", "staff-lines-v2"):
+        raise ValueError(f"Unknown staff image normalization {normalization!r}")
+    model.align_staff = normalization == "staff-lines-v2"
     return model.to(device).eval()
 
 
 @torch.inference_mode()
-def predict_with_model(image: Image.Image, model: StaffReader) -> list[str]:
-    # One row and one channel form a minibatch of a single normalized staff.
-    tensor = torch.from_numpy(normalize_staff(image))[None, None]
+def read_symbols(image: Image.Image, model: StaffReader) -> list[str]:
+    """Read visible symbols, passing long staves through overlapping CNN/LSTM windows."""
+    gray = staff_gray(image, model.align_staff)
+    width = max(HORIZONTAL_STRIDE, round(gray.width * HEIGHT / gray.height))
     device = next(model.parameters()).device
-    probs = model(tensor.to(device), torch.tensor([tensor.shape[-1]]))
-    return collapse_ctc(probs[:, 0].argmax(dim=-1).tolist())
+    # Keep one owner for every global CTC frame and supply extra visual context
+    # on both sides. Collapse only once: repeated pitches can straddle a seam.
+    core, context = 1024, 128
+    path = []
+    for start in range(0, width - width % HORIZONTAL_STRIDE, core):
+        end = min(start + core, width)
+        left, right = max(0, start-context), min(width, end+context)
+        pixels = normalized_window(gray, width, left, right)
+        tensor = torch.from_numpy(pixels)[None, None].to(device)
+        probs = model(tensor, torch.tensor([right-left]))
+        first, stop = (start-left)//HORIZONTAL_STRIDE, (end-left)//HORIZONTAL_STRIDE
+        path.extend(probs[first:stop, 0].argmax(dim=-1).tolist())
+    return collapse_ctc(path)
 
 
-def predict(image: Image.Image, checkpoint: Path) -> list[str]:
-    """Convenience API. For many staff crops, load once and call predict_with_model."""
-    return predict_with_model(image, load_model(checkpoint))
+def scan_with_model(image: Image.Image, model: StaffReader, bar_ticks: int, following_capacities=()):
+    observed = read_symbols(image, model)
+    bars = measure_batches(observed, bar_ticks, following_capacities)
+    return {"tokens": batch_tokens(bars), "observed_tokens": observed, "bars": bars, "bar_ticks": bar_ticks}
+
+
+def predict_with_model(image: Image.Image, model: StaffReader, bar_ticks=16) -> list[str]:
+    """Return editable tokens in the supplied meter (4/4 by default)."""
+    return scan_with_model(image, model, bar_ticks)["tokens"]
+
+
+def predict(image: Image.Image, checkpoint: Path, bar_ticks=16) -> list[str]:
+    return predict_with_model(image, load_model(checkpoint), bar_ticks)

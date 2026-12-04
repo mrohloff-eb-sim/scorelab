@@ -1,16 +1,49 @@
-import {spliceTokens} from './music-edits.js';
-import {voiceGroups} from './voices.js';
+import {expressionBoundaries} from './expression.js';
+import {durationTicks as lengths, eventPattern} from './durations.js';
+import {dropSpansForMeasures, spliceTokens} from './music-edits.js';
+import {insertSlot, voiceGroups} from './voices.js';
 
 // Positions on the server's timeline count sixteenths from the start of the logical bar.
-const lengths = {w:16, h:8, q:4, e:2, s:1};
 export function boundaries(bar) {
-  const ticks = [0];
-  for (const token of bar.tokens) ticks.push(ticks.at(-1) + lengths[token.split(':')[1]]);
-  return ticks;
+  return expressionBoundaries(bar);
 }
 
 export function wholeBar(bar) {
   return {measure_id:bar.id, start:0, end:boundaries(bar).at(-1)};
+}
+
+export function applyScan(score, measureId, result, targets=[measureId]) {
+  if (!result.bars.length) throw Error('The scanner returned no notes.');
+  const existing = targets.map(id => score.measures.find(b => b.id === id));
+  if (targets[0] !== measureId || existing.some(b => !b)) {
+    throw Error('A mapped bar was removed. Select the passage again.');
+  }
+  const groups = voiceGroups(score);
+  const meters = new Map(groups.flatMap(group => group.bars.map(bar => [bar.id, group.meter])));
+  for (let i=0; i<result.bars.length; i++) {
+    const target = existing[Math.min(i, existing.length-1)];
+    const meter = meters.get(target.id), fitted = result.meters?.[Math.min(i, result.meters.length-1)];
+    if (fitted ? meter.beats !== fitted.beats || meter.beat_type !== fitted.beat_type
+               : meter.beats * 16 / meter.beat_type !== result.bar_ticks) {
+      throw Error('The score meter changed. Scan this region again.');
+    }
+  }
+  let bar = existing[0];
+  let previous;
+  return result.bars.map((batch, i) => {
+    bar = existing[i] || insertSlot(score, bar, batch.tokens.slice());
+    if (bar.tokens.join(' ') !== batch.tokens.join(' ')) {
+      dropSpansForMeasures(score, [bar.id]);
+      bar.tokens = batch.tokens.slice();
+    }
+    const ties = new Set(batch.tie_in);
+    bar.tokens.forEach((token, index) => {
+      const end = {measureId:bar.id, index};
+      if (ties.has(index)) (score.spans ??= []).push({kind:'tie', start:previous, end});
+      previous = end;
+    });
+    return {...wholeBar(bar), barline:batch.barline};
+  });
 }
 
 // Printed bar numbers count shared starts; the voice disambiguates each editable staff.
@@ -53,6 +86,20 @@ function voiceRuns(score) {
   return runs;
 }
 
+export function wholeScanTargets(score, ranges) {
+  if (!ranges.length) return [];
+  for (const run of voiceRuns(score)) {
+    const first = run.findIndex(bar => bar.id === ranges[0].measure_id);
+    if (first < 0) continue;
+    const whole = ranges.every((r,i) => {
+      const bar = run[first+i];
+      return bar?.id === r.measure_id && r.start === 0 && r.end === wholeBar(bar).end;
+    });
+    if (whole) return ranges.map(r => r.measure_id);
+  }
+  return [];
+}
+
 export function describeRange(score, range, index = sourceBarIndex(score)) {
   const item = index.get(range.measure_id);
   if (!item) return 'Removed bar';
@@ -87,7 +134,7 @@ export function applySnippet(score, ranges, prediction) {
   }
   const tokens = prediction.filter(token => token !== '|');
   const widths = tokens.map(token => {
-    if (!/^(?:[A-G](?:##|bb|#|b)?[0-9]|R):[whqes]$/.test(token)) throw Error('This result contains unsupported notation.');
+    if (!eventPattern.test(token)) throw Error('This result contains unsupported notation.');
     return lengths[token.split(':')[1]];
   });
   let cursor = 0;
@@ -167,4 +214,15 @@ export function matchPassages(score, prediction, limit=12) {
     j=prefix[j-1];
   }
   return found;
+}
+
+export function matchScan(score, result) {
+  const visible = matchPassages(score, result.observed_tokens);
+  if (visible.count || result.bars.some(b => b.tie_in.length) ||
+      result.tokens.join(' ') === result.observed_tokens.join(' ')) return visible;
+  const fitted = matchPassages(score, result.tokens);
+  for (const passage of fitted.passages) {
+    passage.forEach((range,i) => { range.barline = result.bars[i].barline; });
+  }
+  return fitted;
 }

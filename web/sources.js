@@ -1,4 +1,4 @@
-import {boundaries, covers, describeRange, matchPassages, orderedRanges, sourceBarIndex, wholeBar} from './region-ranges.js';
+import {boundaries, covers, describeRange, matchScan, orderedRanges, sourceBarIndex, wholeBar, wholeScanTargets} from './region-ranges.js';
 
 /* The inspector keeps scan-space coordinates independent of the displayed image size. */
 const SVG = 'http://www.w3.org/2000/svg';
@@ -177,7 +177,7 @@ export class SourcePanel {
       this.run(() => this.files(event.dataTransfer.files));
     };
     root.append(drop);
-    if(!this.detail.pages.length)root.append(el('p','MusicXML import supports a single treble-clef melody.','hint'));
+    if(!this.detail.pages.length)root.append(el('p','MusicXML import supports treble and bass clefs, voices, chord notes and rests.','hint'));
     if (!this.detail.pages.length) return;
     const pages = this.detail.pages, page = pages.find(p => p.id === this.pageId) || pages[0];
     root.append(el('div', 'Source pages', 'source-label'));
@@ -243,11 +243,12 @@ export class SourcePanel {
     this.renderRanges(root);
     const scan=this.button('Scan selected region',async()=>{
       const savedPage=this.pageId, savedBox=this.region?.join(',');
-      const result=await this.actions.recognize(page.id,this.region);
+      const targets=[...new Set(this.ranges.map(range=>range.measure_id))];
+      const result=await this.actions.recognize(page.id,this.region,targets);
       if(this.pageId!==savedPage || this.region?.join(',')!==savedBox)return;
       this.preview=result;
       if(!this.mappingId && result.tokens?.length){
-        const matches=matchPassages(this.detail.score,result.tokens);
+        const matches=matchScan(this.detail.score,result);
         this.preview.matches=matches;
         if(matches.count===1 && this.autoRange)this.useMatch(0);
       }
@@ -260,6 +261,10 @@ export class SourcePanel {
       const p=el('div',undefined,'result');
       const notes=this.preview.tokens || [];
       p.append(el('strong','Scan suggestion'),el('div',notes.join(' ') || 'No notes detected.'));
+      if(notes.join(' ')!==this.preview.observed_tokens.join(' ')) {
+        const meters=(this.preview.meters || [this.detail.score]).map(m=>m.beats+'/'+m.beat_type);
+        p.append(el('p','Bar divisions follow '+[...new Set(meters)].join(', ')+'.','hint'));
+      }
       const matches=this.preview.matches;
       if(matches?.count===0)p.append(el('p','No exact match in the score. Set the passage manually or apply the suggestion.','hint'));
       if(matches?.count) {
@@ -281,15 +286,28 @@ export class SourcePanel {
           if(matches.count>matches.passages.length)p.append(el('p',`Showing the first ${matches.passages.length}. Use the range controls for another occurrence.`,'hint'));
         }
       }
-      if(notes.length && (!(matches?.count) || this.preview.matchIndex==='manual'))p.append(this.button(this.autoRange?'Apply to selected bars':'Apply to mapped ranges',()=>{
+      if(notes.length && (!(matches?.count) || this.preview.matchIndex==='manual')) {
         const first=this.ranges[0], bar=this.detail.score.measures.find(m=>m.id===first.measure_id);
-        if(this.autoRange || (this.ranges.length===1 && bar && !bar.tokens.length)){
-          // Transcribing a saved empty mapping keeps its original box and mapping ID.
+        const applyBars=(targets)=>{
           this.dirty=true;
-          const updated=this.actions.apply(notes,first.measure_id);
+          const updated=this.actions.apply(this.preview,targets[0],targets);
           if(updated){this.ranges=updated;this.autoRange=false;this.preview=null;this.render();}
-        } else this.actions.applyRanges(orderedRanges(this.detail.score,this.ranges),notes);
-      }));
+        };
+        if(this.autoRange || (this.ranges.length===1 && bar && !bar.tokens.length)) {
+          p.append(this.button('Apply to selected bars',()=>applyBars([first.measure_id])));
+        } else {
+          p.append(this.button('Apply to mapped ranges',()=>this.actions.applyRanges(
+            orderedRanges(this.detail.score,this.ranges),this.preview.observed_tokens)));
+          const ranges=orderedRanges(this.detail.score,this.ranges);
+          const targets=wholeScanTargets(this.detail.score,ranges);
+          const batches=this.preview.bars;
+          if(targets.length && (targets.length!==batches.length ||
+                  batches.some((b,i)=>b.tie_in.length || boundaries(b).at(-1)!==ranges[i].end))) {
+            const label=batches.length>targets.length ? 'Replace mapped bars and insert following bars' : 'Replace whole mapped bars';
+            p.append(this.button(label,()=>applyBars(targets)));
+          }
+        }
+      }
       root.append(p);
     }
     const opt=el('label',undefined,'opt');

@@ -1,8 +1,10 @@
-"""Lead-sheet chord symbols on a sixteenth-note grid, including slash basses."""
+"""Lead-sheet chord symbols on the score timeline, including slash basses."""
 
 from fractions import Fraction
 import re
 from xml.etree import ElementTree as ET
+
+from .voices import on_tick_grid, tick_number
 
 
 # The keys are ScoreLab's displayed suffixes; values are MusicXML kind values.
@@ -109,11 +111,11 @@ def normalize_chords(value: list, capacity: int) -> list:
         if not isinstance(chord, dict) or set(chord) != {"at", "symbol"}:
             raise ValueError("Each chord needs an at position and a symbol.")
         at = chord["at"]
-        if type(at) is not int or not 0 <= at < capacity:
-            raise ValueError(f"Chord positions must be whole sixteenth-note ticks from 0 to {capacity - 1}.")
+        if not on_tick_grid(at) or not 0 <= at < capacity:
+            raise ValueError("Chord positions must be on whole or half sixteenth-note ticks inside the measure.")
         if at in by_tick:
             raise ValueError(f"More than one chord was placed at tick {at}.")
-        by_tick[at] = {"at": at, "symbol": normalize_symbol(chord["symbol"])}
+        by_tick[at] = {"at": tick_number(at), "symbol": normalize_symbol(chord["symbol"])}
     return [by_tick[at] for at in sorted(by_tick)]
 
 
@@ -133,8 +135,8 @@ def _write_pitch(parent, name, pitch):
         ET.SubElement(element, name + "-alter").text = str(ALTERS[pitch[1:]])
 
 
-def write_harmony(parent, chord) -> None:
-    """Write from the beginning of a measure using four divisions per quarter."""
+def write_harmony(parent, chord, units_per_tick=1) -> None:
+    """Write the chord offset in the MusicXML divisions used by this part."""
     root, suffix, bass = _parse_symbol(chord["symbol"])
     harmony = ET.SubElement(parent, "harmony")
     _write_pitch(harmony, "root", root)
@@ -142,7 +144,7 @@ def write_harmony(parent, chord) -> None:
     if bass:
         _write_pitch(harmony, "bass", bass)
     if chord["at"]:
-        ET.SubElement(harmony, "offset", {"sound": "yes"}).text = str(chord["at"])
+        ET.SubElement(harmony, "offset", {"sound": "yes"}).text = str(int(chord["at"] * units_per_tick))
 
 
 def _children(node, allowed, required):
@@ -198,7 +200,7 @@ def _read_inversion(element, root, suffix, bass):
     return spelled
 
 
-def read_harmony(node, cursor: int, divisions: int | None) -> dict:
+def read_harmony(node, cursor: int | float, divisions: int | None) -> dict:
     """Read an absolute bar tick from the current cursor plus an optional XML offset."""
     if node.get("print-object", "yes") == "no" or node.get("type", "explicit") != "explicit":
         raise ValueError("Unsupported MusicXML hidden, implied or alternate harmony.")
@@ -225,6 +227,6 @@ def read_harmony(node, cursor: int, divisions: int | None) -> dict:
             if divisions is None or divisions <= 0:
                 raise ValueError("MusicXML divisions must be specified before a nonzero chord offset.")
             position += offset * 4 / divisions
-    if position.denominator != 1 or position < 0:
-        raise ValueError("The MusicXML chord offset must land on a sixteenth-note tick in this measure.")
-    return {"at": int(position), "symbol": _symbol(root, suffix, bass)}
+    if position.denominator not in (1, 2) or position < 0:
+        raise ValueError("The MusicXML chord offset must land on a whole or half sixteenth-note tick in this measure.")
+    return {"at": tick_number(position), "symbol": _symbol(root, suffix, bass)}

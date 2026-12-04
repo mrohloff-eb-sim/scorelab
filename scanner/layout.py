@@ -75,6 +75,40 @@ def _find(view):
     return ink, _groups(_line_candidates(ink))
 
 
+def align_staff_crop(gray):
+    """Deskew a selected staff and give its five lines consistent vertical positions."""
+    width, height = gray.size
+    small = gray.resize((min(width, 512), 96), _RESAMPLE)
+    bands = 5 if small.width >= 125 else 3 if small.width >= 48 else 1
+    samples = []
+    for i in range(bands):
+        x0, x1 = i*small.width//bands, (i+1)*small.width//bands
+        _, candidates = _find(small.crop((x0, 0, x1, 96)))
+        if len(candidates) == 1:
+            strength, rows = candidates[0]
+            gap = (rows[-1]-rows[0])/4
+            if 4 <= gap <= 17 and strength >= .5:
+                samples.append(((x0+x1)/(2*small.width), rows[0], gap))
+    if len(samples) <= bands//2:
+        return gray
+    gap = float(np.median([s[2] for s in samples]))
+    samples = [s for s in samples if abs(s[2]-gap) < .16*gap]
+    if len(samples) <= bands//2:
+        return gray
+    slopes = [(b[1]-a[1])/(b[0]-a[0]) for i, a in enumerate(samples) for b in samples[i+1:]]
+    slope = float(np.median(slopes)) if slopes else 0.
+    top = float(np.median([y-slope*x for x, y, _ in samples]))
+    if abs(slope) > 3*gap or any(abs(y-(top+slope*x)) > .45*gap for x, y, _ in samples):
+        return gray
+    # Match the original baseline's geometry. Sample directly from source pixels
+    # before the fixed-height resize, keeping ledger lines, stems and the clef.
+    scale = height / 96
+    paper = int(np.percentile(np.asarray(small), 85))
+    return gray.transform((width, max(4, round(10.9*gap*scale))), Image.Transform.AFFINE,
+                          (1, 0, 0, slope*scale/width, 1, (top-3.2*gap)*scale),
+                          resample=_RESAMPLE, fillcolor=paper)
+
+
 def _map_box(box, angle, small_size, original_size):
     # Invert Pillow's center-based rotation and scale all four corners back to the
     # original pixel space. The API returns axis-aligned boxes usable by PIL.crop.

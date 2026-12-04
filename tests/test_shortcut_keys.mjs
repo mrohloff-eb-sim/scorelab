@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SHORTCUTS, STORAGE_KEY, eventShortcutKey, readShortcuts, validateShortcuts, writeShortcuts } from '../web/shortcut-keys.js';
 
 test('defaults, printable layout keys, keypad aliases and native key combinations', () => {
-  assert.deepEqual(DEFAULT_SHORTCUTS, {note:'n', rest:'r', chord:'c', longer:'+', shorter:'-'});
+  assert.deepEqual(DEFAULT_SHORTCUTS, {note:'n', rest:'r', chord:'c', longer:'+', shorter:'-', dot:'.'});
   for (const [key, code, shiftKey, expected] of [
     ['N', 'KeyN', true, 'n'], ['Ä', 'Quote', true, 'ä'], ['+', 'Equal', true, '+'],
     ['+', 'BracketRight', false, '+'], ['=', 'Equal', false, '='], ['-', 'NumpadSubtract', false, '-'],
@@ -19,7 +19,7 @@ test('defaults, printable layout keys, keypad aliases and native key combination
   }
 });
 
-test('validate and round-trip five distinct keys, including international letters', () => {
+test('validate and round-trip six distinct keys, including international letters', () => {
   const values = new Map();
   const storage = {getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value)};
   const desired = {...DEFAULT_SHORTCUTS, note:'Ä', rest:'1', chord:'!', shorter:'<'};
@@ -34,6 +34,12 @@ test('validate and round-trip five distinct keys, including international letter
   for (const invalid of ['', '\t', 'ab', '⌘Z', 'Backspace', 3, null]) {
     assert.throws(() => validateShortcuts({...desired, rest:invalid}), /one printable key/);
   }
+});
+
+test('older preferences keep their mappings when the period key was already assigned', () => {
+  const saved={note:'.', rest:'r', chord:'c', longer:'+', shorter:'-'};
+  const prefs=readShortcuts({getItem:()=>JSON.stringify(saved)});
+  assert.deepEqual(prefs, {...saved, dot:','});
 });
 
 test('recover from missing, damaged or blocked storage and report failed writes', () => {

@@ -31,6 +31,8 @@
             <input id="epochs" name="epochs" type="number" value="3" min="1" max="100" step="1" required disabled>
             <button type="submit" class="btn primary" id="start" disabled>Loading…</button>
           </div>
+          <label for="seed">Run seed (optional)</label>
+          <input id="seed" name="seed" type="number" min="0" max="4294967295" step="1" placeholder="Random each run" disabled>
         </form>
         <p class="dependency" id="dependencies" hidden>Install the training dependencies in the server’s Python environment and restart ScoreLab.<br><code>python -m pip install -r requirements-ml.txt</code></p>
       </section>
@@ -54,6 +56,7 @@
       <progress id="epoch-progress" aria-labelledby="epoch-label"></progress>
       <p class="message error" id="job-error" hidden></p>
       <p class="run-summary" id="job-counts" hidden></p>
+      <p class="run-summary" id="job-metrics" hidden></p>
     </section>
 
     <section class="card candidates" aria-labelledby="candidates-title">

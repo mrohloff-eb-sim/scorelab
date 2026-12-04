@@ -1,26 +1,549 @@
 {
   "split": "test",
-  "staves": 80,
-  "reference_tokens": 508,
-  "token_edits": 8,
-  "symbol_error_rate": 0.015748031496062992,
-  "exact_staff_rate": 0.9125,
+  "staves": 384,
+  "exact_staves": 330,
+  "reference_tokens": 2468,
+  "token_edits": 68,
+  "symbol_error_rate": 0.027552674230145867,
+  "exact_staff_rate": 0.859375,
+  "groups": 64,
   "by_source": {
     "synthetic": {
-      "staves": 80,
-      "reference_tokens": 508,
-      "token_edits": 8,
-      "symbol_error_rate": 0.015748031496062992,
-      "exact_staff_rate": 0.9125
+      "staves": 384,
+      "exact_staves": 330,
+      "reference_tokens": 2468,
+      "token_edits": 68,
+      "symbol_error_rate": 0.027552674230145867,
+      "exact_staff_rate": 0.859375,
+      "groups": 64
     }
   },
-  "seed": 17,
-  "generator_seed": 23,
-  "pieces": 400,
+  "validation": {
+    "split": "val",
+    "staves": 384,
+    "exact_staves": 349,
+    "reference_tokens": 2192,
+    "token_edits": 45,
+    "symbol_error_rate": 0.02052919708029197,
+    "exact_staff_rate": 0.9088541666666666,
+    "groups": 64,
+    "by_source": {
+      "synthetic": {
+        "staves": 384,
+        "exact_staves": 349,
+        "reference_tokens": 2192,
+        "token_edits": 45,
+        "symbol_error_rate": 0.02052919708029197,
+        "exact_staff_rate": 0.9088541666666666,
+        "groups": 64
+      }
+    }
+  },
+  "previous_bundled_test": {
+    "split": "test",
+    "staves": 384,
+    "exact_staves": 65,
+    "reference_tokens": 2468,
+    "token_edits": 1351,
+    "symbol_error_rate": 0.5474068071312804,
+    "exact_staff_rate": 0.16927083333333334,
+    "groups": 64,
+    "by_source": {
+      "synthetic": {
+        "staves": 384,
+        "exact_staves": 65,
+        "reference_tokens": 2468,
+        "token_edits": 1351,
+        "symbol_error_rate": 0.5474068071312804,
+        "exact_staff_rate": 0.16927083333333334,
+        "groups": 64
+      }
+    }
+  },
+  "metric": "Greedy CTC edits on visible pitch-duration tokens, rests and barlines, before fitting the score meter.",
+  "generator_seed": 321091,
+  "pieces": 640,
   "variants": 2,
-  "training_epochs": 40,
-  "selected_epoch": 39,
-  "manifest_sha256": "c9348f423b967d27e3df26467653f1820f56fd0861ae69ef2b9ed156940b55fb",
-  "checkpoint_sha256": "475eedb141d997e8fe3c370b4580f65e0534ba8240cee4ceb1592b39220f45d8",
-  "example_group": "977663d2de7598fb4bd7"
+  "snippets": true,
+  "groups_per_split": {
+    "train": 512,
+    "val": 64,
+    "test": 64
+  },
+  "crops_per_split": {
+    "train": 3072,
+    "val": 384,
+    "test": 384
+  },
+  "seed": 51287,
+  "training_epochs": 26,
+  "selected_epoch": 25,
+  "manifest_sha256": "1c411f3834716ae752d15d34f7395d5a12480cea6af41d754c42c55264b55101",
+  "parent_sha256": "475eedb141d997e8fe3c370b4580f65e0534ba8240cee4ceb1592b39220f45d8",
+  "checkpoint_sha256": "229a1033cee00e49c93ec8b26c3b8acccce63bfff9a3eb349b3d785122591d50",
+  "normalization": "staff-lines-v2",
+  "previous_workspace_candidate": {
+    "job_id": "96288978f121444386da376990efb402",
+    "seed": 779241,
+    "epochs": 12,
+    "selected_epoch": 1,
+    "counts": {
+      "train": 1229,
+      "val": 156,
+      "test": 159,
+      "verified_train": 5,
+      "verified_val": 0,
+      "verified_test": 3,
+      "region_reviews": 8,
+      "merged_reviews": 0,
+      "conflicting_reviews": 0,
+      "unusable_reviews": 0
+    },
+    "validation": {
+      "staves": 156,
+      "exact_staves": 120,
+      "reference_tokens": 1032,
+      "token_edits": 43,
+      "symbol_error_rate": 0.041666666666666664,
+      "exact_staff_rate": 0.7692307692307693,
+      "groups": 26,
+      "by_source": {
+        "synthetic": {
+          "staves": 156,
+          "exact_staves": 120,
+          "reference_tokens": 1032,
+          "token_edits": 43,
+          "symbol_error_rate": 0.041666666666666664,
+          "exact_staff_rate": 0.7692307692307693,
+          "groups": 26
+        }
+      }
+    },
+    "test": {
+      "split": "test",
+      "staves": 159,
+      "exact_staves": 128,
+      "reference_tokens": 1079,
+      "token_edits": 61,
+      "symbol_error_rate": 0.056533827618164965,
+      "exact_staff_rate": 0.8050314465408805,
+      "groups": 27,
+      "by_source": {
+        "synthetic": {
+          "staves": 156,
+          "exact_staves": 128,
+          "reference_tokens": 1028,
+          "token_edits": 37,
+          "symbol_error_rate": 0.03599221789883268,
+          "exact_staff_rate": 0.8205128205128205,
+          "groups": 26
+        },
+        "verified": {
+          "staves": 3,
+          "exact_staves": 0,
+          "reference_tokens": 51,
+          "token_edits": 24,
+          "symbol_error_rate": 0.47058823529411764,
+          "exact_staff_rate": 0.0,
+          "groups": 1
+        }
+      }
+    },
+    "previous_active_on_same_test": {
+      "split": "test",
+      "staves": 159,
+      "exact_staves": 19,
+      "reference_tokens": 1079,
+      "token_edits": 607,
+      "symbol_error_rate": 0.5625579240037072,
+      "exact_staff_rate": 0.11949685534591195,
+      "groups": 27,
+      "by_source": {
+        "synthetic": {
+          "staves": 156,
+          "exact_staves": 19,
+          "reference_tokens": 1028,
+          "token_edits": 570,
+          "symbol_error_rate": 0.5544747081712063,
+          "exact_staff_rate": 0.12179487179487179,
+          "groups": 26
+        },
+        "verified": {
+          "staves": 3,
+          "exact_staves": 0,
+          "reference_tokens": 51,
+          "token_edits": 37,
+          "symbol_error_rate": 0.7254901960784313,
+          "exact_staff_rate": 0.0,
+          "groups": 1
+        }
+      }
+    },
+    "previous_active_sha256": "6940221c8a6354dd6ea3aabd05b3af202c88336f4db51326ce2e8937580641c4",
+    "checkpoint_sha256": "3c9e2404b213c7c1776f67ec19cf0d1c2bbb1911e1952bbcac95fa9838926f6b",
+    "parent_sha256": "229a1033cee00e49c93ec8b26c3b8acccce63bfff9a3eb349b3d785122591d50",
+    "manifest_sha256": "2a220578b636422443fee45254c9adc491f05672c6bf5f12b75c39eaca1e3efd",
+    "held_out_sha256": "26206ce1aefb3b36a61ac246a37ee258985737d3d28db5047a1544beddf545b1"
+  },
+  "workspace_candidate": {
+    "job_id": "344fc8712a264ababd5fa6c8b24a2ea3",
+    "seed": 418207,
+    "epochs": 6,
+    "selected_epoch": 6,
+    "training": {
+      "batch_size": 8,
+      "learning_rate": 0.00015,
+      "device": "cpu",
+      "threads": 2,
+      "review_repeats": 16,
+      "augmentation": "subtle"
+    },
+    "counts": {
+      "train": 4301,
+      "val": 540,
+      "test": 543,
+      "verified_train": 5,
+      "verified_val": 0,
+      "verified_test": 3,
+      "region_reviews": 8,
+      "merged_reviews": 0,
+      "conflicting_reviews": 0,
+      "unusable_reviews": 0
+    },
+    "validation": {
+      "staves": 540,
+      "exact_staves": 491,
+      "reference_tokens": 3224,
+      "token_edits": 62,
+      "symbol_error_rate": 0.019230769230769232,
+      "exact_staff_rate": 0.9092592592592592,
+      "groups": 90,
+      "by_source": {
+        "synthetic": {
+          "staves": 540,
+          "exact_staves": 491,
+          "reference_tokens": 3224,
+          "token_edits": 62,
+          "symbol_error_rate": 0.019230769230769232,
+          "exact_staff_rate": 0.9092592592592592,
+          "groups": 90
+        }
+      }
+    },
+    "test": {
+      "split": "test",
+      "staves": 543,
+      "exact_staves": 469,
+      "reference_tokens": 3547,
+      "token_edits": 109,
+      "symbol_error_rate": 0.03073019453058923,
+      "exact_staff_rate": 0.8637200736648251,
+      "groups": 91,
+      "by_source": {
+        "synthetic": {
+          "staves": 540,
+          "exact_staves": 469,
+          "reference_tokens": 3496,
+          "token_edits": 90,
+          "symbol_error_rate": 0.02574370709382151,
+          "exact_staff_rate": 0.8685185185185185,
+          "groups": 90
+        },
+        "verified": {
+          "staves": 3,
+          "exact_staves": 0,
+          "reference_tokens": 51,
+          "token_edits": 19,
+          "symbol_error_rate": 0.37254901960784315,
+          "exact_staff_rate": 0.0,
+          "groups": 1
+        }
+      }
+    },
+    "checkpoint_sha256": "617ff07414500ba614d8b0f636593de460c17c621718c5ec296751fa309fe3e1",
+    "parent_sha256": "3c9e2404b213c7c1776f67ec19cf0d1c2bbb1911e1952bbcac95fa9838926f6b",
+    "manifest_sha256": "81309a85fbcd7db1a979e4f72f61e57cd72153f9076cce1f2ee3587c132afb94",
+    "held_out_sha256": "353a26e7a313bdd659b9115e0fa67bbacbf57866197510c41b4378397b5a75d5",
+    "checkpoint_selection": "Lowest clean validation symbol error within each run, with training loss as a tiebreaker. Activation required no more validation edits than the parent.",
+    "fixed_corpus": {
+      "manifest": "data/pretraining/fixed-crops.jsonl",
+      "sha256": "04bca233b799e5fc1cece2bb50165950b3a418baf5259c936dfa90722af4956d",
+      "generator_seeds": [
+        321091,
+        779241
+      ],
+      "families": 894,
+      "crops": {
+        "train": 4296,
+        "val": 540,
+        "test": 540
+      },
+      "fixed_image_count": 5376,
+      "fixed_image_digest_list_sha256": "2a0a6dc0c35feb5248a53168e01dc217999fcaafa2e5c99c8ccee95821087ab2",
+      "all_original_pngs": 5532
+    },
+    "matched_comparison": {
+      "epochs_per_fit": 6,
+      "control_selected_epoch": 3,
+      "distorted_test_protocol": "One deterministic distorted copy per test crop before staff alignment, at native resolution. Horizontal stretch between 98% and 102%, at most 0.75 model pixels of shear across each axis and sparse one-model-pixel ink specks on quiet paper. Seed 81723. All checkpoints read the same images with the production scanner.",
+      "models": {
+        "parent": {
+          "checkpoint": "data/candidates/admin/344fc8712a264ababd5fa6c8b24a2ea3/parent.pt",
+          "sha256": "3c9e2404b213c7c1776f67ec19cf0d1c2bbb1911e1952bbcac95fa9838926f6b",
+          "validation": {
+            "split": "val",
+            "staves": 540,
+            "exact_staves": 462,
+            "reference_tokens": 3224,
+            "token_edits": 94,
+            "symbol_error_rate": 0.02915632754342432,
+            "exact_staff_rate": 0.8555555555555555,
+            "groups": 90,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 462,
+                "reference_tokens": 3224,
+                "token_edits": 94,
+                "symbol_error_rate": 0.02915632754342432,
+                "exact_staff_rate": 0.8555555555555555,
+                "groups": 90
+              }
+            }
+          },
+          "test": {
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 455,
+            "reference_tokens": 3547,
+            "token_edits": 130,
+            "symbol_error_rate": 0.036650690724555963,
+            "exact_staff_rate": 0.8379373848987108,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 455,
+                "reference_tokens": 3496,
+                "token_edits": 106,
+                "symbol_error_rate": 0.03032036613272311,
+                "exact_staff_rate": 0.8425925925925926,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 24,
+                "symbol_error_rate": 0.47058823529411764,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          },
+          "distorted_test": {
+            "probe_seed": 81723,
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 455,
+            "reference_tokens": 3547,
+            "token_edits": 127,
+            "symbol_error_rate": 0.03580490555398929,
+            "exact_staff_rate": 0.8379373848987108,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 455,
+                "reference_tokens": 3496,
+                "token_edits": 105,
+                "symbol_error_rate": 0.030034324942791762,
+                "exact_staff_rate": 0.8425925925925926,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 22,
+                "symbol_error_rate": 0.43137254901960786,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          }
+        },
+        "legacy": {
+          "checkpoint": "data/candidates/admin/344fc8712a264ababd5fa6c8b24a2ea3/legacy-control.pt",
+          "sha256": "5e314c003048d55252eea53d58826babddcce5be9764290cb5521af5605c2a78",
+          "validation": {
+            "staves": 540,
+            "exact_staves": 483,
+            "reference_tokens": 3224,
+            "token_edits": 69,
+            "symbol_error_rate": 0.021401985111662532,
+            "exact_staff_rate": 0.8944444444444445,
+            "groups": 90,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 483,
+                "reference_tokens": 3224,
+                "token_edits": 69,
+                "symbol_error_rate": 0.021401985111662532,
+                "exact_staff_rate": 0.8944444444444445,
+                "groups": 90
+              }
+            }
+          },
+          "test": {
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 466,
+            "reference_tokens": 3547,
+            "token_edits": 114,
+            "symbol_error_rate": 0.03213983648153369,
+            "exact_staff_rate": 0.858195211786372,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 466,
+                "reference_tokens": 3496,
+                "token_edits": 92,
+                "symbol_error_rate": 0.02631578947368421,
+                "exact_staff_rate": 0.8629629629629629,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 22,
+                "symbol_error_rate": 0.43137254901960786,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          },
+          "distorted_test": {
+            "probe_seed": 81723,
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 465,
+            "reference_tokens": 3547,
+            "token_edits": 107,
+            "symbol_error_rate": 0.030166337750211446,
+            "exact_staff_rate": 0.856353591160221,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 465,
+                "reference_tokens": 3496,
+                "token_edits": 87,
+                "symbol_error_rate": 0.02488558352402746,
+                "exact_staff_rate": 0.8611111111111112,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 20,
+                "symbol_error_rate": 0.39215686274509803,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          }
+        },
+        "subtle": {
+          "checkpoint": "data/candidates/admin/344fc8712a264ababd5fa6c8b24a2ea3/candidate.pt",
+          "sha256": "617ff07414500ba614d8b0f636593de460c17c621718c5ec296751fa309fe3e1",
+          "validation": {
+            "staves": 540,
+            "exact_staves": 491,
+            "reference_tokens": 3224,
+            "token_edits": 62,
+            "symbol_error_rate": 0.019230769230769232,
+            "exact_staff_rate": 0.9092592592592592,
+            "groups": 90,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 491,
+                "reference_tokens": 3224,
+                "token_edits": 62,
+                "symbol_error_rate": 0.019230769230769232,
+                "exact_staff_rate": 0.9092592592592592,
+                "groups": 90
+              }
+            }
+          },
+          "test": {
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 469,
+            "reference_tokens": 3547,
+            "token_edits": 109,
+            "symbol_error_rate": 0.03073019453058923,
+            "exact_staff_rate": 0.8637200736648251,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 469,
+                "reference_tokens": 3496,
+                "token_edits": 90,
+                "symbol_error_rate": 0.02574370709382151,
+                "exact_staff_rate": 0.8685185185185185,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 19,
+                "symbol_error_rate": 0.37254901960784315,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          },
+          "distorted_test": {
+            "probe_seed": 81723,
+            "split": "test",
+            "staves": 543,
+            "exact_staves": 478,
+            "reference_tokens": 3547,
+            "token_edits": 96,
+            "symbol_error_rate": 0.027065125458133634,
+            "exact_staff_rate": 0.8802946593001841,
+            "groups": 91,
+            "by_source": {
+              "synthetic": {
+                "staves": 540,
+                "exact_staves": 478,
+                "reference_tokens": 3496,
+                "token_edits": 78,
+                "symbol_error_rate": 0.02231121281464531,
+                "exact_staff_rate": 0.8851851851851852,
+                "groups": 90
+              },
+              "verified": {
+                "staves": 3,
+                "exact_staves": 0,
+                "reference_tokens": 51,
+                "token_edits": 18,
+                "symbol_error_rate": 0.35294117647058826,
+                "exact_staff_rate": 0.0,
+                "groups": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }

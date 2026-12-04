@@ -4,16 +4,15 @@ import hashlib
 import json
 
 from app.notation import DURATIONS
-from app.voices import bar_duration, measure_groups
+from app.clefs import bar_clefs
+from app.expression import event_boundaries
+from app.voices import bar_duration, bar_meters, measure_groups, on_tick_grid, tick_number
 from scanner.dataset import HEIGHT, HORIZONTAL_STRIDE, MAX_STAFF_WIDTH, MIN_STAFF_HEIGHT, TOKEN_ID, required_ctc_steps
 
 
 def _boundaries(bar):
     # Events in one voice begin where that voice's preceding event ends.
-    ticks = [0]
-    for event in bar["tokens"]:
-        ticks.append(ticks[-1] + DURATIONS[event.split(":")[-1]])
-    return ticks
+    return [tick_number(tick) for tick in event_boundaries(bar)]
 
 
 def suggested_closing_tick(group):
@@ -50,9 +49,10 @@ def describe_ranges(document, ranges):
         if mid not in bounds:
             bounds[mid] = _boundaries(bar)
         boundaries = bounds[mid]
-        if (type(start) is not int or type(end) is not int or start not in boundaries or
+        if (type(start) not in (int, float) or type(end) not in (int, float) or start not in boundaries or
                 end not in boundaries or (start >= end and not (start == end == 0 and not bar["tokens"]))):
             raise ValueError("Choose start and end on written event boundaries, in reading order.")
+        start, end = tick_number(start), tick_number(end)
         # A reviewed barline describes the original scan, even if its engraving differs.
         barline = part.get("barline", bool(bar["tokens"]) and end == closing_ticks[slot[mid]])
         if type(barline) is not bool or (barline and end != boundaries[-1]):
@@ -94,8 +94,30 @@ def describe_ranges(document, ranges):
                for i, _, start, end in segments):
             spans.append({"kind": span["kind"], "start": first, "end": last})
 
-    annotations = {"fifths": document["fifths"], "beats": document["beats"],
-                   "beat_type": document["beat_type"], "chords": chords, "spans": spans}
+    meters = bar_meters(document)
+    clefs = bar_clefs(document)
+    first_meter = meters[segments[0][1]]
+    annotations = {"fifths": document["fifths"], **first_meter, "chords": chords, "spans": spans}
+    markings = {}
+    for _, mid, start, end in segments:
+        primary = groups[slot[mid]][1]
+        marks = {}
+        if meters[mid] != first_meter or ("meter" in primary and start == 0):
+            marks["meter"] = meters[mid]
+        if start == 0 and primary.get("repeatStart"):
+            marks["repeatStart"] = True
+        if end == closing_ticks[slot[mid]] and primary.get("repeatEnd"):
+            marks["repeatEnd"] = True
+        bar = bars[order[mid]]
+        for key in ("fermatas", "tempos", "tuplets", "noteheads"):
+            if bar.get(key):
+                marks[key] = bar[key]
+        if clefs[mid] == "bass" or "clef" in bar:
+            marks["clef"] = clefs[mid]
+        if marks:
+            markings.setdefault(mid, {}).update(marks)
+    if markings:
+        annotations["bar_markings"] = markings
     voices = {mid: bars[index].get("voice", 1) for index, mid, _, _ in segments}
     if any(voice != 1 for voice in voices.values()):
         # Officially reviewed secondary parts carry their voice provenance in the manifest.
@@ -108,6 +130,10 @@ def describe_ranges(document, ranges):
         reason = "The melody reader needs one voice per training crop."
     elif has_gap:
         reason = "The melody reader needs one continuous passage per crop."
+    elif any(clefs[mid] == "bass" for _, mid, _, _ in segments):
+        reason = "The current scanner is trained for treble clef. Bass-clef passages can be entered manually."
+    elif any(any(bars[index].get(key) for key in ("fermatas", "tempos", "tuplets", "noteheads")) for index, _, _, _ in segments):
+        reason = "Performance markings are outside the reader vocabulary."
     elif any(token not in TOKEN_ID for token in tokens):
         reason = "This passage contains notes or durations outside the reader vocabulary."
     # Only content that can affect this review participates in its signature.
@@ -126,7 +152,7 @@ def crop_training_reason(box, tokens):
         return "Select the full height of the staff."
     columns = max(4, round((box[2] - box[0]) * HEIGHT / height))
     if columns > MAX_STAFF_WIDTH:
-        return "The selected strip is too wide. Divide it into shorter passages."
+        return "This strip is too wide for one training example. Select shorter labeled passages to contribute it."
     if required_ctc_steps(tokens) > columns // HORIZONTAL_STRIDE:
         return "The crop is too narrow for this many notes. Widen it or shorten the passage."
     return None

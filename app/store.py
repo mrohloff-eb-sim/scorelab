@@ -141,10 +141,14 @@ class MeasureMark:
 
 def measure_marks(doc):
     """Describe the written content on each bar, including arcs that pass over it."""
-    from .voices import measure_groups
+    from .voices import bar_meters, measure_groups
+    from .clefs import bar_clefs
+    meters = bar_meters(doc)
+    clefs = bar_clefs(doc)
     bars = doc["measures"]
     order = {bar["id"]: index for index, bar in enumerate(bars)}
-    slots = {bar["id"]: i for i, group in enumerate(measure_groups(bars)) for bar in group.values()}
+    groups = measure_groups(bars)
+    slots = {bar["id"]: i for i, group in enumerate(groups) for bar in group.values()}
     arcs = [[] for _ in bars]
     for span in doc.get("spans", []):
         start, end = span["start"], span["end"]
@@ -159,11 +163,22 @@ def measure_marks(doc):
                                 slots[end["measureId"]] - slot))
     result = {}
     for i, bar in enumerate(bars):
-        payload = [doc["fifths"], doc["beats"], doc["beat_type"], bar["tokens"]]
+        meter = meters[bar["id"]]
+        primary = groups[slots[bar["id"]]][1]
+        payload = [doc["fifths"], meter["beats"], meter["beat_type"], bar["tokens"]]
         chords = sorted((chord["at"], chord["symbol"]) for chord in bar.get("chords", []))
         annotated = bool(chords or arcs[i])
         if annotated:
             payload.append([chords, sorted(arcs[i])])
+        signs = {key: primary[key] for key in ("meter", "repeatStart", "repeatEnd") if key in primary}
+        for key in ("fermatas", "tempos", "tuplets", "noteheads"):
+            if bar.get(key):
+                signs[key] = bar[key]
+        if clefs[bar["id"]] == "bass" or "clef" in bar:
+            signs["clef"] = clefs[bar["id"]]
+        if signs:
+            payload.append(signs)
+            annotated = True
         if bar.get("voice", 1) != 1:
             payload.append({"voice": bar["voice"]})
         # Preserve the exact historic signature for bars without annotations.

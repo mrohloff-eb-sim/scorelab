@@ -77,6 +77,10 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict], *, review_cou
         row = dict(image=str(example.image), reader_hash=reader_hash, tokens=list(example.tokens), group=group,
                    split=example.split, source=example.source or "synthetic", crop_sha256=crop_hash,
                    reviewed=False, usable=True)
+        if example.meter:
+            row["meter"] = list(example.meter)
+        if example.style:
+            row["style"] = example.style
         if example.crop_origin:
             row["provenance"] = [example.crop_origin]
             row["target_profile"] = "melody-ctc/v1"

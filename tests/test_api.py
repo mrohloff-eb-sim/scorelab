@@ -1,5 +1,6 @@
 """Integration checks with a real SQLite database, PNG upload and HTTP client."""
 from io import BytesIO
+from importlib.util import find_spec
 from pathlib import Path
 import tempfile
 import unittest
@@ -44,6 +45,48 @@ class WorkspaceTests(unittest.TestCase):
             ("files", ("page.png", staff_image(), "image/png"))])
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["pages"][-1]
+
+    @unittest.skipUnless(find_spec("torch"), "Install requirements-ml.txt to scan.")
+    def test_recognize_batches_an_overlong_prediction_in_the_saved_meter(self):
+        page = self.upload()
+        doc = self.score["score"]
+        doc.update(beats=3, beat_type=4, measures=[{"id":"one","tokens":[]}])
+        self.save_doc(doc, 1)
+        expected = ["A4:q"] * 8 + ["|"]
+        baseline = Path(__file__).resolve().parents[1] / "models" / "synthetic-baseline.pt"
+        with patch.object(main, "model_path", return_value=baseline), patch(
+                "scanner.infer.read_symbols", return_value=expected):
+            res = self.client.post(self.url+"/recognize", json={"page_id":page["id"], "box":[0,0,380,100]})
+        self.assertEqual(res.status_code, 200, res.text)
+        scan = res.json()
+        self.assertEqual(scan["bar_ticks"], 12)
+        self.assertEqual(scan["observed_tokens"], expected)
+        self.assertEqual([len(b["tokens"]) for b in scan["bars"]], [3,3,2])
+        self.assertEqual([b["barline"] for b in scan["bars"]], [False,False,True])
+        self.assertEqual(scan["tokens"], ["A4:q"]*3+["|"]+["A4:q"]*3+["|","A4:q","A4:q","|"])
+
+    @unittest.skipUnless(find_spec("torch"), "Install requirements-ml.txt to scan.")
+    def test_wide_staff_reaches_the_real_checkpoint_through_the_upload_api(self):
+        from app.voices import bar_duration
+        root = Path(__file__).resolve().parents[1]
+        with Image.open(root/"examples/staff.png") as staff:
+            page = Image.new("L", (44*staff.width,staff.height), 255)
+            for i in range(44):
+                page.paste(staff, (i*staff.width,0))
+        png = BytesIO()
+        page.save(png, format="PNG")
+        res = self.client.post(self.url+"/pages", files={"files":("wide.png",png.getvalue(),"image/png")})
+        self.assertEqual(res.status_code, 200, res.text)
+        src = res.json()["pages"][-1]
+        self.assertGreater(round(64*src["width"]/src["height"]), 4096)
+        with patch.object(main, "model_path", return_value=root/"models/synthetic-baseline.pt"):
+            res = self.client.post(self.url+"/recognize", json={"page_id":src["id"], "box":[0,0,src["width"],src["height"]]})
+        self.assertEqual(res.status_code, 200, res.text)
+        result = res.json()
+        durations = [bar_duration(b) for b in result["bars"]]
+        self.assertGreater(len(durations), 12)
+        self.assertTrue(all(0 < n <= result["bar_ticks"] for n in durations))
+        self.assertTrue(all(n == result["bar_ticks"] for n in durations[1:-1]))
 
     def test_conflict_import_and_transposition(self):
         data = self.score["score"]
@@ -94,6 +137,18 @@ class WorkspaceTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_bass_clef_save_export_and_scan_capability(self):
+        page = self.upload()
+        doc = self.score["score"]
+        doc["clef"] = "bass"
+        saved = self.save_doc(doc, self.score["revision"])
+        self.assertEqual(saved["score"]["clef"], "bass")
+        exported = self.client.get(self.url + "/xml")
+        self.assertIn("<sign>F</sign>", exported.text)
+        response = self.client.post(self.url + "/recognize", json={"page_id": page["id"], "box": [0, 0, 380, 100]})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("trained for treble clef", response.json()["detail"])
 
     def save_doc(self, doc, revision):
         response = self.client.put(self.url, json={"revision": revision, "score": doc})

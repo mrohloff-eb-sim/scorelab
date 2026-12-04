@@ -19,6 +19,7 @@ dialog{border:1px solid var(--line);border-radius:12px;max-width:min(420px,95vw)
 .entry-tools { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; padding: 7px clamp(12px,2.1vw,36px); border-bottom: 1px solid var(--line); background: #fafaf5; }
 .entry-modes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
 .mode-btn { padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; color: var(--muted); line-height: 1.4; }
+dialog input[type="checkbox"] { width: auto; margin: 0 .4em 0 0; vertical-align: middle; }
 .mode-btn[aria-pressed="true"] { color: #76301f; background: #f7e3d8; }
 .entry-hint { color: var(--muted); margin: 0 0 10px; font-size: 12px; }
 .chord-timing { font-variant-numeric: tabular-nums; }
@@ -53,3 +54,5 @@ dialog{border:1px solid var(--line);border-radius:12px;max-width:min(420px,95vw)
 .shortcut-help dt { font-weight: 600; margin-top: 8px; }
 .shortcut-help dd { margin: 2px 0 0; color: var(--muted); }
 .shortcut-help kbd { font: 600 .95em ui-monospace, monospace; }
+.shared-staff-option{display:inline-flex;align-items:center;gap:5px;padding:0 7px;font-size:12px;white-space:nowrap;cursor:pointer}.shared-staff-option input{margin:0;accent-color:var(--accent,#a93b22)}
+.staff-clef-option{display:inline-flex;align-items:center;gap:5px;padding:0 6px;font-size:12px}.staff-clef-option select{font:inherit;border:1px solid var(--line);border-radius:3px;background:var(--paper);padding:4px}

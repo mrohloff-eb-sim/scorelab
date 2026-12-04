@@ -1,21 +1,24 @@
+import {changeStaffLines, layoutSelection} from './layout-edits.js';
+import {barClefs, setStaffClef} from './clefs.js';
+import {notePitches, setNotePitches} from './polyphony.js';
+import {eventTicks, tupletAt, validateExpression} from './expression.js';
+import { durationTicks as lengths, paddingRests } from './durations.js';
 import { StaffEditor } from './notation.js';
 import { eventShortcutKey, readShortcuts, STORAGE_KEY, writeShortcuts } from './shortcut-keys.js';
 import { openShortcutSettings } from './shortcut-dialog.js';
 import { SourcePanel } from './sources.js';
-import { applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
-import { addVoice, groupForBar, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
+import { applyScan, applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
+import { addVoice, freshId, groupForBar, insertSlot, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
 import { continuationControl, pruneContinuations, restsUntilFragment, toggleContinuation } from './line-ends.js';
-import { buildPerformance, dropSpansForMeasures, moveToken, pruneSpans, spanProblem, spliceTokens } from './music-edits.js';
+import { buildPerformance, moveToken, pruneSpans, spanProblem, spliceTokens, toggleEventDot } from './music-edits.js';
 import { schedulePerformance } from './playback-audio.js';
 
 /* A score revision is the unit of save, undo and optimistic concurrency. */
 const $ = id => document.getElementById(id);
-const lengths = {w:16,h:8,q:4,e:2,s:1};
 const keys = ['C♭','G♭','D♭','A♭','E♭','B♭','F','C','G','D','A','E','B','F♯','C♯'];
 const letters = 'CDEFGAB';
 const clone = value => structuredClone(value);
 const scorePath = (suffix = '') => '/api/scores/'+detail.id+suffix;
-const freshId = () => 'm-'+(globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
 let detail=null, library=[], selected={measureId:null,index:-1}, undoStack=[], redoStack=[];
 let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false;
 let changeId=0, zoom=100, toastTimer, nextDuration='q', playback=null;
@@ -25,7 +28,8 @@ const staff = new StaffEditor($('staff'), {
   repitch: (measureId,index,pitch)=>{if(mode==='select'){select(measureId,index);replacePitch(pitch);}},
   insert: (measureId,insertIndex,pitch,hitIndex,fragmentStart)=>placeToken(measureId,insertIndex,pitch,hitIndex,fragmentStart),
   move: (fromMeasureId,index,toMeasureId,boundary,fragmentStart)=>{if(mode==='select')moveEvent({measureId:fromMeasureId,index},toMeasureId,boundary,fragmentStart);},
-  editChord: (measureId,at)=>guard(()=>editChord(measureId,at))
+  editChord: (measureId,at)=>guard(()=>editChord(measureId,at)),
+  layoutChanged:()=>refreshLayoutControls()
 });
 
 function notice(message) {
@@ -52,8 +56,11 @@ function barIndex() { return Math.max(0,detail?.score.measures.findIndex(m=>m.id
 function currentBar() { return detail.score.measures[barIndex()]; }
 function isValidMusic(score) {
   // Reject overfilled bars locally so a failed save never strands valid prior work.
-  const limit=score.beats*16/score.beat_type;
-  return score.measures.findIndex(bar=>bar.tokens.reduce((sum,t)=>sum+(lengths[t.split(':')[1]]??Infinity),0)>limit);
+  for(const {bars,capacity} of voiceGroups(score)) {
+    const invalid=bars.find(bar=>boundaries(bar).at(-1)>capacity+1e-9);
+    if(invalid)return score.measures.indexOf(invalid);
+  }
+  return -1;
 }
 function setStatus(text) {$('save-status').textContent=text;}
 
@@ -67,6 +74,8 @@ function applyShortcutBindings(bindings) {
     button.title=button.dataset.toolTitle+' ('+key+')';
     button.setAttribute('aria-keyshortcuts',key==='+'?'Plus':key);
   }
+  $('dotted').title='Add or remove half the written duration ('+bindings.dot+')';
+  $('dotted').setAttribute('aria-keyshortcuts',bindings.dot);
   $('duration').title='Note duration ('+bindings.longer+' longer, '+bindings.shorter+' shorter)';
 }
 applyShortcutBindings(readShortcuts());
@@ -165,22 +174,25 @@ function paint() {
   selected.index=Math.min(selected.index,bar.tokens.length-1);
   const groups=voiceGroups(score), groupIndex=groups.findIndex(g=>g.primary.id===(bar.startWith||bar.id));
   const multi=groups.some(group=>group.bars.length>1);
-  const group=groups[groupIndex], previous=groups[groupIndex-1];
+  const group=groups[groupIndex];
   if(selected.fragmentStart && !group.primary.systemBreaks?.includes(selected.fragmentStart))delete selected.fragmentStart;
-  $('join-line').hidden=!previous || !(group.primary.newSystem || previous.primary.openEnd);
   $('open-line-end').setAttribute('aria-pressed',String(Boolean(group.primary.openEnd)));
-  const continuation=continuationControl(group,bar,selected,score.beats*16/score.beat_type);
+  const continuation=continuationControl(group,bar,selected,group.capacity);
   $('continue-bar').textContent=continuation.remove?'Remove continuation':'Continue bar on next line';
   $('continue-bar').title=continuation.hint;
   $('continue-bar').disabled=continuation.tick===undefined;
   $('unlink-bar').hidden=!bar.startWith;
+  $('shared-staff').checked=Boolean(score.sharedStaff);
+  $('staff-clef').value=barClefs(score).get(bar.id);
+  $('stack-notes').disabled=selected.index<0 || bar.tokens[selected.index]?.startsWith('R:');
   const removeTitle=selected.index<0 && selected.fragmentStart ? 'Remove continuation' : selected.index<0 && !bar.startWith && groups[groupIndex].bars.length>1
     ? 'Clear primary voice' : 'Delete selected note or measure';
   $('remove').title=removeTitle;$('remove').setAttribute('aria-label',removeTitle);
   $('score-title').value=score.title;$('paper-title').textContent=score.title;
   const duration=(mode==='note'||mode==='rest')?nextDuration:(bar.tokens[selected.index]?.split(':')[1]||nextDuration);
-  $('duration').value=duration;
-  $('score-summary').textContent=groups.length+' '+(groups.length===1?'bar':'bars')+' · '+score.beats+'/'+score.beat_type+' · '+keys[score.fifths+7]+' major key signature';
+  showDuration(duration);
+  for (const id of ['fermata-tool','tempo-tool','tuplet-tool']) $(id).disabled=selected.index<0;
+  $('score-summary').textContent=groups.length+' '+(groups.length===1?'bar':'bars')+' · '+group.meter.beats+'/'+group.meter.beat_type+' · '+keys[score.fifths+7]+' major key signature';
   $('selection-label').textContent='Bar '+(groupIndex+1)+(multi?' · Voice '+(bar.voice||1):'')+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
   refreshMode(groups);
@@ -210,7 +222,7 @@ function select(measureId,index,fragmentStart) {
   const moved=selected.measureId!==measureId || selected.index!==index;
   selected={measureId,index};
   // Only an empty area needs an explicit fragment address. Notes already have unique indices.
-  if(index<0 && Number.isInteger(fragmentStart))selected.fragmentStart=fragmentStart;
+  if(index<0 && Number.isFinite(fragmentStart))selected.fragmentStart=fragmentStart;
   paint();
   if(moved)inspector.refreshSelection();
 }
@@ -270,15 +282,16 @@ function edit(operation,{explicitSpanEdit=false}={}) {
   let removedBreaks=0;
   try {
     operation(detail.score);
+    validateExpression(detail.score);
     const invalid=isValidMusic(detail.score);
     if(invalid>=0){
       const target=sourceBarIndex(detail.score).get(detail.score.measures[invalid].id);
-      throw Error(target.label+' is full. Click a rest to fill its time, shorten a note, or use + Bar.');
+      throw Error(target.label+' is full. Use Add voice for simultaneous notes or rests. To continue the sequence, fill a rest, shorten a value, or use + Bar.');
     }
-    const capacity=detail.score.beats*16/detail.score.beat_type;
-    const outside=detail.score.measures.findIndex(bar=>bar.chords?.some(chord=>chord.at>=capacity));
-    if(outside>=0){
-      const target=sourceBarIndex(detail.score).get(detail.score.measures[outside].id);
+    const outside=voiceGroups(detail.score).flatMap(({bars,capacity})=>
+      bars.filter(bar=>bar.chords?.some(chord=>chord.at>=capacity)))[0];
+    if(outside){
+      const target=sourceBarIndex(detail.score).get(outside.id);
       throw Error(target.label+' has a chord outside this meter. Move or remove the chord first.');
     }
     pruneSpans(detail.score);
@@ -446,18 +459,18 @@ function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate,requireCh
 function tickLabel(at,beatType) {
   const ticksPerBeat=16/beatType, beat=Math.floor(at/ticksPerBeat)+1, remainder=at%ticksPerBeat;
   if(!remainder)return 'Beat '+beat;
-  const divisor=[8,4,2,1].find(n=>remainder%n===0 && ticksPerBeat%n===0);
+  const divisor=[16,8,4,2,1,0.5].find(n=>remainder%n===0 && ticksPerBeat%n===0);
   return 'Beat '+beat+' + '+(remainder/divisor)+'/'+(ticksPerBeat/divisor);
 }
 async function editChord(measureId,at) {
   if(!detail || lock || conflicted)return;
   const score=detail.score, bar=score.measures.find(m=>m.id===measureId);
   if(!bar)return;
-  const capacity=score.beats*16/score.beat_type;
+  const {capacity,meter}=groupForBar(score,measureId);
   // Chord symbols refer to a beat in the measure even after notes move through that beat.
-  at=Math.max(0,Math.min(capacity-1,Math.round(at)));
+  at=Math.max(0,Math.min(capacity-0.5,Math.round(2*at)/2));
   const existing=bar.chords?.find(item=>item.at===at);
-  const options=Array.from({length:capacity},(_,tick)=>'<option value="'+tick+'">'+tickLabel(tick,score.beat_type)+'</option>').join('');
+  const options=Array.from({length:capacity*2},(_,i)=>i/2).map(tick=>'<option value="'+tick+'">'+tickLabel(tick,meter.beat_type)+'</option>').join('');
   const body='<label for="chord-symbol">Chord symbol</label><input id="chord-symbol" name="symbol" maxlength="40" placeholder="Am, F♯m7, G7/B" autocomplete="off" autofocus><p>H is accepted as B natural. Use B♭ for B flat.</p><label for="chord-tick">Position in '+sourceBarIndex(score).get(bar.id).label+'</label><select class="chord-timing" name="tick" id="chord-tick">'+options+'</select><p class="danger-text" id="chord-error" role="alert"></p>';
   const values=await modal(existing?'Edit chord symbol':'Add chord symbol',body,'Save chord','Cancel',{
     prepare(_content,actions) {
@@ -506,7 +519,13 @@ async function resolveConflict(deleted=false) {
 }
 function replacePitch(pitch) {
   if(selected.index<0){insertToken(pitch);return;}
-  edit(()=>{const bar=currentBar();bar.tokens[selected.index]=pitch+':'+bar.tokens[selected.index].split(':')[1];});
+  edit(()=>{const bar=currentBar();
+    if (pitch==='R') {
+      bar.tokens[selected.index]='R:'+bar.tokens[selected.index].split(':')[1];
+      const remaining=(bar.noteheads || []).filter(mark=>mark.index!==selected.index);
+      if (remaining.length) bar.noteheads=remaining; else delete bar.noteheads;
+    } else setNotePitches(bar,selected.index,[pitch,...notePitches(bar,selected.index).slice(1)]);
+  });
 }
 function padForEntry(score,bar,index,fragmentStart,movedTicks=0) {
   if(!fragmentStart || index!==bar.tokens.length)return index;
@@ -550,11 +569,7 @@ function placeToken(measureId,insertIndex,pitch,hitIndex=-1,fragmentStart) {
         available+=lengths[bar.tokens[end++].split(':')[1]];
       }
       if(available<chosen && end<bar.tokens.length)throw Error('The next note starts before this value would finish. Choose a shorter duration.');
-      const replacement=[pitch+':'+nextDuration];
-      let remaining=available-chosen;
-      for(const [duration,ticks] of Object.entries(lengths)) {
-        while(remaining>=ticks){replacement.push('R:'+duration);remaining-=ticks;}
-      }
+      const replacement=[pitch+':'+nextDuration, ...paddingRests(available-chosen)];
       spliceTokens(score,measureId,hitIndex,end-hitIndex,...replacement);
       selected={measureId,index:hitIndex};
     } else if(occupied && pitch==='R') {
@@ -575,7 +590,7 @@ function moveEvent(from,toMeasureId,boundary,fragmentStart) {
   edit(score=>{
     if(fragmentStart){
       const target=score.measures.find(bar=>bar.id===toMeasureId);
-      const removedTicks=from.measureId===toMeasureId ? lengths[target.tokens[from.index].split(':')[1]] : 0;
+      const removedTicks=from.measureId===toMeasureId ? eventTicks(target,from.index) : 0;
       boundary=padForEntry(score,target,boundary,fragmentStart,removedTicks);
     }
     selected=moveToken(score,from,toMeasureId,boundary);
@@ -594,16 +609,6 @@ function moveAdjacent(direction) {
   moveEvent(selected,neighbor.id,direction>0?0:neighbor.tokens.length);
 }
 
-function insertSlot(score,after,tokens=[]) {
-  // Insert after every simultaneous voice. A continuation of a secondary voice
-  // keeps its lane and gets an empty primary staff at the same musical instant.
-  const group=groupForBar(score,after.id);
-  const position=score.measures.indexOf(group.bars.at(-1))+1;
-  const primary={id:freshId(),tokens:after.voice ? [] : tokens};
-  score.measures.splice(position,0,primary);
-  if(!after.voice)return primary;
-  return addVoice(score,primary.id,{id:freshId(),tokens},after.voice);
-}
 function addBar() {
   edit(score=>{
     const bar=insertSlot(score,currentBar());selected={measureId:bar.id,index:-1};
@@ -625,14 +630,19 @@ function toggleOpenEnd() {
   edit(score=>{
     const {primary}=groupForBar(score,selected.measureId);
     if(primary.openEnd)delete primary.openEnd;
-    else primary.openEnd=true;
+    else if(primary.repeatEnd)throw Error('Remove the end repeat in Bar settings before hiding its barline.');
+    else {
+      primary.openEnd=true;
+      const groups=voiceGroups(score), index=groups.findIndex(group=>group.primary===primary);
+      if(groups[index+1])delete groups[index+1].primary.joinPrevious;
+    }
   });
   $('staff').focus({preventScroll:true});revealSelectedMeasure();
 }
 function changeContinuation() {
   edit(score=>{
     const bar=currentBar(), group=groupForBar(score,bar.id);
-    const action=continuationControl(group,bar,selected,score.beats*16/score.beat_type);
+    const action=continuationControl(group,bar,selected,group.capacity);
     if(action.tick===undefined)throw Error(action.hint);
     toggleContinuation(group.primary,action.tick);
     if(!action.remove) {
@@ -665,37 +675,44 @@ function addLine() {
   if(!detail || lock || conflicted)return;
   const bar=currentBar(), groups=voiceGroups(detail.score);
   const slot=groups.findIndex(group=>group.primary.id===(bar.startWith||bar.id));
-  const group=groups[slot], capacity=detail.score.beats*16/detail.score.beat_type;
+  const group=groups[slot], capacity=group.capacity;
   const written=Math.max(...group.bars.map(lane=>boundaries(lane).at(-1)));
   const next=groups[slot+1];
   // A line break moves all voices together; retain the selected lane when present.
   const nextBar=next?.bars.find(candidate=>candidate.voice===bar.voice) || next?.primary;
   if(group.primary.openEnd && written<capacity) {
     continueOpenLine(bar,group,written,capacity);
-  } else if(next && (next.primary.newSystem || group.primary.openEnd)) {
+  } else if(next && (next.primary.newSystem || (group.primary.openEnd && !next.primary.joinPrevious))) {
     // Reusing a line that is already present is a navigation action, not an edit.
     if(['tie','slur','link'].includes(mode))setMode('select');
     select(nextBar.id,-1);
   } else {
     edit(score=>{
       const destination=nextBar || insertSlot(score,bar);
-      if(!groups[slot].primary.openEnd)groupForBar(score,destination.id).primary.newSystem=true;
+      const primary=groupForBar(score,destination.id).primary;
+      delete primary.joinPrevious;
+      if(!groups[slot].primary.openEnd) primary.newSystem=true;
       selected={measureId:destination.id,index:-1};
     });
   }
   $('staff').focus({preventScroll:true});
   revealSelectedMeasure();
 }
-function joinLine() {
-  if(!detail)return;
-  const groups=voiceGroups(detail.score), id=currentBar().startWith || currentBar().id;
-  const i=groups.findIndex(group=>group.primary.id===id);
-  if(i<1)return;
-  // Both a manual start and the preceding bar's open end can force this system break.
-  edit(()=>{delete groups[i].primary.newSystem;delete groups[i-1].primary.openEnd;});
+function refreshLayoutControls() {
+  if (!detail) return;
+  const location=layoutSelection(staff.layout,selected);
+  $('join-line').hidden=!location || location.row===0;
+  $('bar-up').disabled=!location || location.row===0;
+  $('bar-down').disabled=!location || (location.column===0 && location.row===location.rows.length-1);
+}
+function changeLineLayout(action) {
+  if (!detail) return;
+  const layout=staff.layout;
+  edit(score=>changeStaffLines(score,layout,selected,action));
   $('staff').focus({preventScroll:true});
   revealSelectedMeasure();
 }
+function joinLine() {changeLineLayout('join');}
 function removeEvent() {
   if(selected.index<0 && selected.fragmentStart){changeContinuation();return;}
   edit(score=>{
@@ -781,7 +798,7 @@ const inspector=new SourcePanel($('source-panel'), {
     });
   },
   loadXML:async()=>{await flush();return request(scorePath('/xml'));},
-  recognize:(pageId,box)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box})),
+  recognize:(pageId,box,measure_ids)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box,measure_ids})),
   saveMapping:(id,body)=>locked(async()=>{
     const result=await request(scorePath('/mappings'+(id?'/'+encodeURIComponent(id):'')),id?'PUT':'POST',{
       ...body,version:id ? inspector.mappingVersion : undefined,revision_id:detail.revision
@@ -799,35 +816,13 @@ const inspector=new SourcePanel($('source-panel'), {
     });
   },
   applyRanges:(ranges,tokens)=>edit(score=>applySnippet(score,ranges,tokens)),
-  apply:(tokens,measureId)=>{
-    const before=changeId;
+  apply:(result,measureId,targets)=>{
     let nextRanges;
-    edit(score=>{
-      const pieces=[[]];
-      for(const token of tokens) {
-        if(token==='|'){if(pieces.at(-1).length)pieces.push([]);}
-        else {
-          if(!/^(?:[A-G](?:##|bb|#|b)?[0-9]|R):[whqes]$/.test(token))throw Error('This result contains unsupported notation.');
-          pieces.at(-1).push(token);
-        }
-      }
-      if(!pieces.at(-1).length)pieces.pop();
-      if(!pieces.length)throw Error('The scanner returned no notes.');
-      const target=score.measures.find(bar=>bar.id===measureId);
-      if(!target)throw Error('The target bar was removed. Select another bar.');
-      // Rewrite one staff only. Additional predicted bars continue in its own voice
-      // and leave all existing parallel and following music intact.
-      if(target.tokens.join(' ')!==pieces[0].join(' ')){
-        dropSpansForMeasures(score,[target.id]);
-        target.tokens=pieces[0];
-      }
-      const bars=[target];
-      for(const values of pieces.slice(1))bars.push(insertSlot(score,bars.at(-1),values));
-      selected={measureId:target.id,index:-1};
-      // Keep all newly transcribed bars linked to the crop without inventing a final barline.
-      nextRanges=bars.map((bar,i)=>({measure_id:bar.id,start:0,end:boundaries(bar).at(-1),barline:i<bars.length-1 || tokens.at(-1)==='|'}));
+    const changed=edit(score=>{
+      nextRanges=applyScan(score,measureId,result,targets);
+      selected={measureId,index:-1};
     });
-    return changeId===before ? null : nextRanges;
+    return changed ? nextRanges : null;
   }
 });
 
@@ -918,8 +913,47 @@ async function scoreSettings() {
   const score=detail.score;
   const options=keys.map((label,i)=>'<option value="'+(i-7)+'"'+(score.fifths===i-7?' selected':'')+'>'+label+' major signature</option>').join('');
   const units=[1,2,4,8,16].map(u=>'<option'+(score.beat_type===u?' selected':'')+'>'+u+'</option>').join('');
-  const values=await modal('Key and meter','<p>Set the signature used by all measures. Use Transpose to move the notes as well.</p><label for="fifths">Key signature</label><select name="fifths" id="fifths">'+options+'</select><label for="beats">Beats per measure</label><input type="number" id="beats" name="beats" value="'+score.beats+'" min="1" max="32" required><label for="beat-unit">Beat unit</label><select id="beat-unit" name="unit">'+units+'</select>');
+  const values=await modal('Key and meter','<p>Set the key and opening time signature. Later bar changes take effect where written.</p><label for="fifths">Key signature</label><select name="fifths" id="fifths">'+options+'</select><label for="beats">Beats per measure</label><input type="number" id="beats" name="beats" value="'+score.beats+'" min="1" max="32" required><label for="beat-unit">Beat unit</label><select id="beat-unit" name="unit">'+units+'</select>');
   if(values)edit(s=>{s.fifths=Number(values.get('fifths'));s.beats=Number(values.get('beats'));s.beat_type=Number(values.get('unit'));});
+}
+async function barSettings() {
+  const groups=voiceGroups(detail.score), group=groupForBar(detail.score,selected.measureId);
+  const index=groups.findIndex(item=>item.primary.id===group.primary.id), bar=group.primary;
+  const previous=index ? groups[index-1].meter : group.meter;
+  const units=[1,2,4,8,16].map(u=>'<option'+(group.meter.beat_type===u?' selected':'')+'>'+u+'</option>').join('');
+  const inherit=index ? '<label><input id="inherit-meter" name="inherit" type="checkbox"'+(bar.meter?'':' checked')+'> Use preceding time signature ('+previous.beats+'/'+previous.beat_type+')</label>' : '';
+  const body=inherit+'<label for="bar-beats">Beats per bar</label><input id="bar-beats" name="beats" type="number" min="1" max="32" value="'+group.meter.beats+'" required>'+
+    '<label for="bar-unit">Beat unit</label><select id="bar-unit" name="unit">'+units+'</select>'+
+    '<label><input type="checkbox" name="repeatStart"'+(bar.repeatStart?' checked':'')+'> Start repeat at this bar</label>'+
+    '<label><input type="checkbox" name="repeatEnd"'+(bar.repeatEnd?' checked':'')+'> End repeat after this bar</label><p class="danger-text" role="alert"></p>';
+  await modal('Bar '+(index+1)+' settings',body,'Apply','Cancel',{
+    prepare() {
+      const inherited=$('inherit-meter');
+      if(!inherited)return;
+      const sync=()=>{$('bar-beats').disabled=inherited.checked;$('bar-unit').disabled=inherited.checked;};
+      inherited.onchange=sync;sync();
+    },
+    validate(form) {
+      const trial=clone(detail.score), target=trial.measures.find(item=>item.id===bar.id);
+      if(form.has('inherit'))delete target.meter;
+      else {
+        const meter={beats:Number(form.get('beats')),beat_type:Number(form.get('unit'))};
+        if(index)target.meter=meter;
+        else Object.assign(trial,meter);
+      }
+      for(const sign of ['repeatStart','repeatEnd']) {
+        if(form.has(sign))target[sign]=true;
+        else delete target[sign];
+      }
+      if(target.repeatEnd)delete target.openEnd;
+      const bad=isValidMusic(trial);
+      if(bad>=0)throw Error(sourceBarIndex(trial).get(trial.measures[bad].id).label+' has too much written music for this time signature.');
+      for(const {bars,capacity} of voiceGroups(trial)) {
+        if(bars.some(b=>b.chords?.some(chord=>chord.at>=capacity)))throw Error('A chord falls outside the new bar length.');
+      }
+      edit(score=>Object.assign(score,trial));
+    }
+  });
 }
 async function download() {
   await locked(async()=>{
@@ -936,6 +970,7 @@ $('empty-create').onclick=()=>guard(createScore);
 $('undo').onclick=()=>history(true);$('redo').onclick=()=>history(false);
 $('play').onclick=()=>guard(togglePlayback);$('transpose').onclick=()=>guard(transpose);
 $('play-chords').onchange=setChordAudibility;
+$('bar-settings').onclick=()=>guard(barSettings);
 $('score-settings').onclick=()=>guard(scoreSettings);$('download').onclick=()=>guard(download);
 for(const [name,id] of Object.entries(modeButtons)) {
   $(id).onclick=()=>toggleTool(name);
@@ -955,28 +990,116 @@ $('score-title').onchange=()=>{
   if(!title){paint();notice('A score needs a title.');return;}
   edit(s=>{s.title=title;});
 };
-function changeDuration(value) {
-  // Placement modes choose the next symbol. Selection edits the existing note or rest.
-  if(mode!=='note' && mode!=='rest' && selected.index>=0) {
-    const bar=currentBar(), token=bar.tokens[selected.index];
-    if(token.split(':')[1]!==value && !edit(()=>{
-      bar.tokens[selected.index]=token.split(':')[0]+':'+value;
-    })) {
-      paint();  // A full bar or a revision conflict keeps its previously written duration.
-      return;
-    }
-  }
-  nextDuration=value;
-  $('duration').value=value;staff.setEntryDuration(value);
+async function editChordNotes() {
+  const bar=currentBar(), index=selected.index;
+  if (index<0 || bar.tokens[index].startsWith('R:')) {notice('Select a pitched note first.');return;}
+  const pitches=notePitches(bar,index);
+  const body='<p>Enter simultaneous pitches separated by spaces. They share this note’s duration. Use another voice for independent notes or rests.</p><label for="chord-pitches">Pitches</label><input id="chord-pitches" name="pitches" value="'+pitches.join(' ')+'" required autofocus><p>For example, C4 E4 G4. Keep one pitch to return to a single note.</p>';
+  const values=await modal('Chord notes',body);
+  if (!values) return;
+  edit(score=>{
+    const target=score.measures.find(item=>item.id===bar.id);
+    if (!target || !target.tokens[index]) throw Error('The selected note is no longer available.');
+    setNotePitches(target,index,String(values.get('pitches')).trim().split(/[\s,]+/));
+  });
 }
+$('stack-notes').onclick=()=>guard(editChordNotes);
+$('staff-clef').onchange=()=>edit(score=>setStaffClef(score,selected.measureId,$('staff-clef').value));
+$('shared-staff').onchange=()=>edit(score=>{
+  if ($('shared-staff').checked) score.sharedStaff=true;
+  else delete score.sharedStaff;
+});
+
+async function editExpression(kind) {
+  const bar = currentBar(), index = selected.index;
+  if (index < 0 || !bar.tokens[index]) {notice('Select a note or rest first.');return;}
+  const existing = kind === 'tuplets' ? tupletAt(bar,index) : bar[kind]?.find(mark=>mark.index===index);
+  if (kind==='tuplets' && !existing && index===bar.tokens.length-1) {notice('Select the first of at least two consecutive notes or rests.');return;}
+  const action = '<label for="expression-action">Marking</label><select id="expression-action" name="action"><option value="apply">Apply</option><option value="remove">Remove</option></select>';
+  let body, title;
+  if (kind === 'fermatas') {
+    title = 'Fermata';
+    body = '<p>The hold extends this note or rest during playback and keeps all voices together.</p><label for="hold">Duration multiplier</label><input id="hold" name="hold" type="number" min="1.1" max="8" step="0.1" value="'+(existing?.hold ?? 2)+'" required>';
+  } else if (kind === 'tempos') {
+    title = 'Tempo below the staff';
+    body = '<p>This tempo applies from the selected note until the next tempo marking.</p><label for="bpm">Quarter notes per minute</label><input id="bpm" name="bpm" type="number" min="20" max="400" step="any" value="'+(existing?.bpm ?? 120)+'" required>';
+  } else {
+    title = 'Tuplet group';
+    body = '<p>Start at the selected note. A ratio of 3 to 2 makes a triplet. A ratio of 2 to 3 makes a duplet.</p>'+
+      '<label for="count">Consecutive notes or rests</label><input id="count" name="count" type="number" min="2" max="'+bar.tokens.length+'" value="'+(existing ? existing.end-existing.start+1 : Math.min(3,bar.tokens.length-index))+'" required>'+
+      '<label for="actual">Played notes in the ratio</label><input id="actual" name="actual" type="number" min="1" max="16" value="'+(existing?.actual ?? 3)+'" required>'+
+      '<label for="normal">In the time of this many normal notes</label><input id="normal" name="normal" type="number" min="1" max="16" value="'+(existing?.normal ?? 2)+'" required>';
+  }
+  const values = await modal(title,body+action);
+  if (!values) return;
+  edit(()=>{
+    const target=currentBar();
+    if (target.id!==bar.id || !target.tokens[index]) throw Error('The selected note is no longer available.');
+    const current=kind==='tuplets' ? tupletAt(target,index) : target[kind]?.find(mark=>mark.index===index);
+    const retained = (target[kind] || []).filter(mark=>mark!==current);
+    if (values.get('action')==='apply') {
+      if (kind === 'tuplets') {
+        const start = existing?.start ?? index, end = start+Number(values.get('count'))-1;
+        const actual = Number(values.get('actual')), normal = Number(values.get('normal'));
+        if (end>=target.tokens.length || end<=start) throw Error('The group needs at least two existing notes or rests in this bar.');
+        if (actual===normal) throw Error('Choose a ratio with different numbers.');
+        if (retained.some(mark=>mark.start<=end && start<=mark.end)) throw Error('Tuplet groups must not overlap.');
+        retained.push({start,end,actual,normal});
+      } else {
+        const key = kind==='fermatas' ? 'hold' : 'bpm';
+        retained.push({index,[key]:Number(values.get(key))});
+      }
+    }
+    if (retained.length) target[kind]=retained.sort((a,b)=>(a.start ?? a.index)-(b.start ?? b.index));
+    else delete target[kind];
+  });
+}
+$('fermata-tool').onclick=()=>guard(()=>editExpression('fermatas'));
+$('tempo-tool').onclick=()=>guard(()=>editExpression('tempos'));
+$('tuplet-tool').onclick=()=>guard(()=>editExpression('tuplets'));
+
+function showDuration(value) {
+  const menu=$('duration');
+  menu.value=value[0];
+  $('dotted').setAttribute('aria-pressed',String(value.endsWith('.')));
+  $('dotted').disabled=value==='t';
+}
+function setWrittenDuration(value) {
+  const bar=currentBar(), [pitch, old]=bar.tokens[selected.index].split(':');
+  return value===old || edit(()=>{bar.tokens[selected.index]=pitch+':'+value;});
+}
+function changeDuration(base) {
+  const placing=mode==='note' || mode==='rest';
+  const written=currentBar().tokens[selected.index]?.split(':')[1];
+  const old=(!placing && written) || nextDuration;
+  const value=old.endsWith('.') && base!=='t' ? base+'.' : base;
+  if(!placing && written && !setWrittenDuration(value))return;
+  nextDuration=value;
+  showDuration(value);staff.setEntryDuration(value);
+}
+function toggleDotted(onStaff=false) {
+  const written=currentBar().tokens[selected.index]?.split(':')[1];
+  const useSelection=written && (onStaff || (mode!=='note' && mode!=='rest'));
+  const value=useSelection ? written : nextDuration;
+  if(value==='t')return;
+  const changed=value.endsWith('.') ? value[0] : value+'.';
+  if(useSelection) {
+    edit(score=>toggleEventDot(score,selected.measureId,selected.index));
+  } else {
+    nextDuration=changed;
+    showDuration(changed);staff.setEntryDuration(changed);
+  }
+}
+$('dotted').onclick=()=>toggleDotted();
 $('duration').onchange=()=>changeDuration($('duration').value);
 function stepDuration(longer) {
-  // The dropdown orders the values from whole to sixteenth. Stop at either end.
+  // The dropdown orders the values from whole to thirty-second. Stop at either end.
   const menu=$('duration'), option=menu.options[menu.selectedIndex+(longer?-1:1)];
-  if(option)changeDuration(option.value);
+  if(option && !option.hidden)changeDuration(option.value);
 }
-$('add-note').onclick=()=>insertToken(inKey('C',4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
+$('add-note').onclick=()=>insertToken(inKey('C',barClefs(detail.score).get(selected.measureId)==='bass'?3:4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
 $('add-line').onclick=addLine;$('join-line').onclick=joinLine;
+$('bar-up').onclick=()=>changeLineLayout('up');$('bar-down').onclick=()=>changeLineLayout('down');
 $('open-line-end').onclick=toggleOpenEnd;$('continue-bar').onclick=changeContinuation;
 $('add-voice').onclick=createVoice;
 $('unlink-bar').onclick=()=>{
@@ -1026,6 +1149,7 @@ document.addEventListener('keydown',e=>{
     if(action) {
       e.preventDefault();
       if(action==='longer'||action==='shorter')stepDuration(action==='longer');
+      else if(action==='dot'){if(!e.repeat)toggleDotted(onStaff);}
       else if(!e.repeat)toggleTool(action);
       return;
     }
@@ -1057,7 +1181,7 @@ document.addEventListener('keydown',e=>{
   else if(key && /^[a-g]$/.test(key)){
     e.preventDefault();
     const previous=currentBar().tokens[Math.max(0,selected.index)]?.split(':')[0];
-    const octave=previous&&previous!=='R'?Number(previous.at(-1)):4;
+    const octave=previous&&previous!=='R'?Number(previous.at(-1)):(barClefs(detail.score).get(selected.measureId)==='bass'?3:4);
     replacePitch(inKey(key.toUpperCase(),octave));
   }
 });

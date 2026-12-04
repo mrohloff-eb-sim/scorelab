@@ -34,6 +34,20 @@ class TrainingAdminTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.api = "/api/admin/training"
 
+    def test_old_zero_validation_does_not_invent_a_test_measurement(self):
+        folder = self.data / "candidates"
+        folder.mkdir()
+        with closing(sqlite3.connect(folder/"admin-jobs.sqlite3")) as db, db:
+            db.execute("""CREATE TABLE jobs (id TEXT PRIMARY KEY, created_at TEXT, mode TEXT,
+                status TEXT, stage TEXT, epochs INTEGER, epoch INTEGER, validation TEXT,
+                counts TEXT, error TEXT, checkpoint_hash TEXT)""")
+            db.execute("INSERT INTO jobs(id,status,validation) VALUES (?, ?, ?)",
+                       ("legacy", "succeeded", json.dumps({"symbol_error_rate": 0.0})))
+        old = self.client.get(self.api).json()["candidates"][0]
+        self.assertEqual(old["validation"]["symbol_error_rate"], 0)
+        self.assertIsNone(old["test"])
+        self.assertIsNone(old["seed"])
+
     def test_one_job_at_a_time_and_recovery(self):
         with patch.object(admin, "find_spec", return_value=True), patch.object(admin, "_launch"):
             self.assertEqual(self.client.post(self.api + "/jobs", json={"epochs": 0}).status_code, 422)
@@ -50,6 +64,21 @@ class TrainingAdminTests(unittest.TestCase):
         with patch.object(admin, "find_spec", return_value=None):
             self.assertFalse(self.client.get(self.api).json()["ml_available"])
             self.assertEqual(self.client.post(self.api + "/jobs", json={}).status_code, 503)
+
+    def test_fixed_crops_are_reused_across_training_seeds(self):
+        shared = self.data / "pretraining" / "fixed-crops.jsonl"
+        shared.parent.mkdir()
+        shared.write_text("shared fixture")
+        job = admin._folder(self.data, "fixture")
+        job.mkdir(parents=True)
+        with patch("scanner.generate.generate") as generate_base:
+            for seed in (17, 81):
+                self.assertEqual(admin._synthetic(self.data, job, seed), shared)
+            legacy = job / "synthetic" / "manifest.jsonl"
+            legacy.parent.mkdir()
+            legacy.write_text("earlier job's fixture")
+            self.assertEqual(admin._synthetic(self.data, job, 17), legacy)
+            generate_base.assert_not_called()
 
     @unittest.skipUnless(find_spec("torch"), "Install requirements-ml.txt to train")
     def test_real_creation_warm_start_and_activation(self):
@@ -73,15 +102,23 @@ class TrainingAdminTests(unittest.TestCase):
         self.assertEqual(len(reviewed_rows(self.data)), 2)
         with patch.object(admin, "_launch"), patch.object(admin, "_synthetic",
                          return_value=synthetic / "manifest.jsonl"), redirect_stdout(StringIO()):
-            first = self.client.post(self.api + "/jobs", json={"epochs": 1}).json()
+            first = self.client.post(self.api + "/jobs", json={"epochs": 1, "seed": 0}).json()
             self.assertEqual(first["mode"], "create")
             admin.run_worker(self.data, first["id"])
             status = self.client.get(self.api).json()
             self.assertEqual(status["job"]["status"], "succeeded", status["job"]["error"])
             self.assertGreater(status["job"]["counts"]["test"], 0)
+            self.assertEqual(status["job"]["seed"], 0)
+            self.assertEqual(status["job"]["selected_epoch"], 1)
+            self.assertEqual(status["job"]["test"]["staves"], status["job"]["counts"]["test"])
+            self.assertGreater(status["job"]["test"]["token_edits"], 0)
+            self.assertEqual(status["job"]["validation"], status["job"]["latest_validation"])
+            held = {r["group"] for r in map(json.loads, (admin._folder(self.data, first["id"]) /
+                    "held-out.jsonl").read_text().splitlines())}
             self.assertEqual(status["job"]["counts"]["verified_train"], 2)
             manifest = admin._folder(self.data, first["id"]) / "train-val.jsonl"
             samples = [json.loads(line) for line in manifest.read_text().splitlines()]
+            self.assertTrue(held.isdisjoint(r["group"] for r in samples))
             fragment = next(sample for sample in samples if sample.get("provenance") and
                             sample["provenance"][0].get("mapping_id") == "first-fragment")
             self.assertEqual(fragment["provenance"][0]["ranges"], excerpt["ranges"])

@@ -35,6 +35,8 @@ class StaffExample:
     split: str
     source: str
     crop_origin: dict | None = None
+    meter: tuple[int, int] | None = None
+    style: str | None = None
 
 
 def read_manifest(path: Path) -> list[StaffExample]:
@@ -73,26 +75,49 @@ def read_manifest(path: Path) -> list[StaffExample]:
                 # so its provenance survives writing a new manifest elsewhere.
                 crop_origin = {"parent_image": str((path.parent / row["parent_image"]).resolve()),
                                "box": row["box"], "ranges": row["ranges"], "range_unit": "sixteenth"}
-            examples.append(StaffExample(image, tuple(tokens), group, split, source, crop_origin))
+            meter = row.get("meter")
+            if meter is not None and (not isinstance(meter, list) or len(meter) != 2 or
+                    any(type(v) is not int for v in meter) or not 1 <= meter[0] <= 32 or
+                    meter[1] not in (1, 2, 4, 8, 16)):
+                raise ValueError("meter must contain a supported beat count and beat unit")
+            examples.append(StaffExample(image, tuple(tokens), group, split, source, crop_origin,
+                                         tuple(meter) if meter else None, row.get("style")))
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"{path}:{line_number}: {exc}") from exc
     return examples
 
 
-def normalize_staff(image: Image.Image) -> np.ndarray:
-    """Resize one horizontal staff at fixed height. Ink is 1 and paper/padding is 0."""
+def staff_gray(image: Image.Image, align=False) -> Image.Image:
     image = ImageOps.exif_transpose(image)
     if image.height < MIN_STAFF_HEIGHT:
         raise ValueError("Select the full height of a five-line staff")
-    width = max(4, round(image.width * HEIGHT / image.height))
-    # A thin accidental crop can expand to millions of columns at fixed height.
+    if image.mode not in ("L", "RGB"):
+        image = image.convert("RGBA")
+        white = Image.new("RGBA", image.size, "white")
+        white.alpha_composite(image)
+        image = white
+    gray = image.convert("L")
+    if align:
+        from .layout import align_staff_crop
+        gray = align_staff_crop(gray)
+    return gray
+
+
+def normalized_window(gray, width, left, right):
+    # All windows sample the same global pixel grid, including at a fractional
+    # source-to-model scale. Only the requested strip is resized into memory.
+    box = (left * gray.width / width, 0, right * gray.width / width, gray.height)
+    window = gray.resize((right-left, HEIGHT), Image.Resampling.BILINEAR, box=box)
+    return 1.0 - np.asarray(window, dtype=np.float32) / 255.0
+
+
+def normalize_staff(image: Image.Image, align=False) -> np.ndarray:
+    """Normalize one training sample. Training needs its entire CTC target in memory."""
+    gray = staff_gray(image, align)
+    width = max(4, round(gray.width * HEIGHT / gray.height))
     if width > MAX_STAFF_WIDTH:
-        raise ValueError("Select the full staff height or divide the passage at a barline")
-    image = image.convert("RGBA")
-    white = Image.new("RGBA", image.size, "white")
-    white.alpha_composite(image)
-    gray = white.convert("L").resize((width, HEIGHT), Image.Resampling.BILINEAR)
-    return 1.0 - np.asarray(gray, dtype=np.float32) / 255.0
+        raise ValueError("Divide this training example into labeled passages")
+    return normalized_window(gray, width, 0, width)
 
 
 def required_ctc_steps(target: list[int]) -> int:

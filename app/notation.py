@@ -1,7 +1,7 @@
 """Editable treble voices and their MusicXML interchange format.
 
 The score keeps the title, bars, pitches, rests, durations, chord symbols,
-slurs, ties, explicit system starts and a single key/time signature.
+slurs, ties, explicit system starts, bar repeats and time signature changes.
 Import regenerates page layout, bar labels, beaming and
 courtesy accidentals. Credits, composer, part labels and instrument sound are
 descriptive metadata outside the model. Unsupported musical markings raise an
@@ -12,23 +12,28 @@ from base64 import b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from fractions import Fraction
 import json
+from math import lcm
+from .expression import normalize_expression, event_duration, event_boundaries, write_expression, write_tempo, read_expression_note, read_tempo_direction
 import re
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 from .chords import normalize_chords, read_harmony, transpose_symbol, write_harmony
+from .clefs import normalize_clefs, bar_clefs
+from .beaming import beam_marks
+from .polyphony import normalize_noteheads, note_pitches, write_noteheads, split_staff_voices, merge_staff_voices
 from .spans import SpanExporter, SpanImporter, normalize_spans
-from .voices import DURATIONS, bar_duration, measure_groups
+from .voices import DURATIONS, bar_duration, measure_groups, on_tick_grid, tick_number
 
 
 LETTERS = "CDEFGAB"
 NATURAL = (0, 2, 4, 5, 7, 9, 11)
 ALTER = {"bb": -2, "b": -1, "": 0, "#": 1, "##": 2}
 SPELLING = {value: key for key, value in ALTER.items()}
-TYPE = {"w": "whole", "h": "half", "q": "quarter", "e": "eighth", "s": "16th"}
+TYPE = {"w": "whole", "h": "half", "q": "quarter", "e": "eighth", "s": "16th", "t": "32nd"}
 BY_LENGTH = {length: symbol for symbol, length in DURATIONS.items()}
 ACCIDENTALS = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}
-TOKEN = re.compile(r"(?:([A-G])(bb|##|b|#)?([0-9])|R):([whqes])")
+TOKEN = re.compile(r"(?:([A-G])(bb|##|b|#)?([0-9])|R):([whqes]\.?|t)")
 ID_PREFIX = "scorelab-m-"
 MAX_XML_BYTES = 8 * 1024 * 1024
 
@@ -47,11 +52,21 @@ def _token(value):
     return match.groups()
 
 
+def _meter(beats, unit):
+    _integer(beats, "Beat count")
+    _integer(unit, "Beat unit")
+    if not 1 <= beats <= 32 or unit not in (1, 2, 4, 8, 16):
+        raise ValueError("Use 1 to 32 beats and a beat unit of 1, 2, 4, 8 or 16.")
+    return {"beats": beats, "beat_type": unit}
+
+
 def validate_score(score) -> dict:
     """Check all events, preserve measure IDs, and return a detached score."""
     fields = {"title", "fifths", "beats", "beat_type", "measures"}
-    if not isinstance(score, dict) or set(score) - {"spans"} != fields:
+    if not isinstance(score, dict) or set(score) - {"spans", "sharedStaff", "clef"} != fields:
         raise ValueError("A score needs title, fifths, beats, beat_type and measures.")
+    if type(score.get("sharedStaff", False)) is not bool:
+        raise ValueError("The shared staff setting must be a boolean.")
     title = score["title"]
     if not isinstance(title, str) or not title.strip():
         raise ValueError("The score needs a title.")
@@ -59,22 +74,19 @@ def validate_score(score) -> dict:
                 0xE000 <= ord(ch) <= 0xFFFD or 0x10000 <= ord(ch) <= 0x10FFFF) for ch in title):
         raise ValueError("The title contains characters that cannot be saved in MusicXML.")
     fifths = _integer(score["fifths"], "Key signature")
-    beats = _integer(score["beats"], "Beat count")
-    beat_type = _integer(score["beat_type"], "Beat unit")
+    initial_meter = _meter(score["beats"], score["beat_type"])
     if not -7 <= fifths <= 7:
         raise ValueError("The key signature must be between seven flats and seven sharps.")
-    if not 1 <= beats <= 32 or beat_type not in (1, 2, 4, 8, 16):
-        raise ValueError("Use 1 to 32 beats and a beat unit of 1, 2, 4, 8 or 16.")
     if not isinstance(score["measures"], list) or not score["measures"]:
         raise ValueError("A score needs at least one measure.")
 
-    capacity = beats * 16 // beat_type
+    meter = initial_meter
     measures = []
     ids = set()
     leader = None
     last_voice = 1
     for number, bar in enumerate(score["measures"], 1):
-        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "openEnd", "systemBreaks", "voice", "startWith"} != {"id", "tokens"}:
+        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "openEnd", "systemBreaks", "voice", "startWith", "meter", "repeatStart", "repeatEnd", "fermatas", "tempos", "tuplets", "noteheads", "clef", "joinPrevious"} != {"id", "tokens"}:
             raise ValueError(f"Measure {number} needs an id and tokens.")
         bar_id = bar["id"]
         if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
@@ -86,10 +98,39 @@ def validate_score(score) -> dict:
         ids.add(bar_id)
         if not isinstance(bar["tokens"], list):
             raise ValueError(f"Measure {number} needs a list of events.")
-        total = sum(DURATIONS[_token(event)[3]] for event in bar["tokens"])
-        if total > capacity:
-            raise ValueError(f"Measure {number} is too long for {beats}/{beat_type}.")
         measure = {"id": bar_id, "tokens": list(bar["tokens"])}
+        if "clef" in bar:
+            if bar["clef"] not in ("treble", "bass"):
+                raise ValueError("Choose a treble or bass clef.")
+            measure["clef"] = bar["clef"]
+        if "startWith" in bar and any(key in bar for key in ("meter", "repeatStart", "repeatEnd")):
+            raise ValueError("Set the meter and repeat signs on the primary bar of the linked voices.")
+        if "meter" in bar:
+            change = bar["meter"]
+            if not isinstance(change, dict) or set(change) != {"beats", "beat_type"}:
+                raise ValueError("A bar time signature needs beats and beat_type.")
+            meter = _meter(change["beats"], change["beat_type"])
+            if number == 1:
+                initial_meter = meter
+            else:
+                measure["meter"] = meter
+        for sign in ("repeatStart", "repeatEnd"):
+            if type(bar.get(sign, False)) is not bool:
+                raise ValueError("A repeat sign must be a boolean.")
+            if bar.get(sign):
+                measure[sign] = True
+        if measure.get("repeatEnd") and bar.get("openEnd"):
+            raise ValueError("A closing repeat needs a visible end barline.")
+        capacity = meter["beats"] * 16 // meter["beat_type"]
+        for event in bar["tokens"]:
+            _token(event)
+        measure.update(normalize_expression(bar))
+        noteheads = normalize_noteheads(bar)
+        if noteheads:
+            measure["noteheads"] = noteheads
+        total = event_boundaries(measure)[-1]
+        if total > capacity:
+            raise ValueError(f"Measure {number} is too long for {meter['beats']}/{meter['beat_type']}.")
         voice = _integer(bar.get("voice", 1), "Voice number")
         # A lane identifier must round-trip exactly through the browser's JSON number type.
         if not 1 <= voice <= 2**53 - 1:
@@ -114,25 +155,47 @@ def validate_score(score) -> dict:
                 raise ValueError("A line break belongs to the primary bar of a linked group.")
             # The first measure already starts a system. Persist only actual breaks.
             measure["newSystem"] = True
+        join_previous = bar.get("joinPrevious", False)
+        if type(join_previous) is not bool:
+            raise ValueError("joinPrevious must be a boolean.")
+        if join_previous:
+            if "startWith" in bar:
+                raise ValueError("A line layout setting belongs to the primary bar of linked voices.")
+            if new_system:
+                raise ValueError("A bar cannot start a new line and join the preceding line.")
+            if number > 1:
+                measure["joinPrevious"] = True
         open_end = bar.get("openEnd", False)
         if type(open_end) is not bool:
             raise ValueError(f"Measure {number}: openEnd must be a boolean.")
         breaks = bar.get("systemBreaks", [])
         if (not isinstance(breaks, list) or
-                any(type(tick) is not int or not 0 < tick < capacity for tick in breaks) or
+                any((not on_tick_grid(tick) and tick not in [tick_number(t) for t in event_boundaries(measure)]) or not 0 < tick < capacity for tick in breaks) or
                 breaks != sorted(set(breaks))):
-            raise ValueError("Continuation points must be distinct sixteenth-note ticks in order inside the bar.")
+            raise ValueError("Continuation points must be distinct musical event boundaries in order inside the bar.")
         if "startWith" in bar and (open_end or breaks):
             raise ValueError("Open endings and continuation points belong to the primary bar of a linked group.")
         if open_end:
             measure["openEnd"] = True
         if breaks:
-            measure["systemBreaks"] = list(breaks)
+            measure["systemBreaks"] = [tick_number(tick) for tick in breaks]
         chords = normalize_chords(bar.get("chords", []), capacity)
         if chords:
             measure["chords"] = chords
         measures.append(measure)
+    opening_clef = normalize_clefs(score, measures)
+    effective_clefs = bar_clefs({"clef": opening_clef, "measures": measures})
     for group in measure_groups(measures):
+        if score.get("sharedStaff") and len({effective_clefs[bar["id"]] for bar in group.values()}) > 1:
+            raise ValueError("Voices sharing one staff need the same clef. Use separate staves for treble and bass.")
+        tempos = {}
+        for bar in group.values():
+            boundaries = event_boundaries(bar)
+            for mark in bar.get("tempos", []):
+                onset = boundaries[mark["index"]]
+                if onset in tempos and tempos[onset] != mark["bpm"]:
+                    raise ValueError("Linked voices need the same tempo at a shared instant.")
+                tempos[onset] = mark["bpm"]
         breaks = group[1].get("systemBreaks")
         if breaks:
             for bar in group.values():
@@ -140,11 +203,15 @@ def validate_score(score) -> dict:
                 ends = {0}
                 at = 0
                 for token in bar["tokens"]:
-                    at += DURATIONS[token.rsplit(":", 1)[1]]
-                    ends.add(at)
+                    at += event_duration(bar, len(ends) - 1)
+                    ends.add(tick_number(at))
                 if any(tick < at and tick not in ends for tick in breaks):
                     raise ValueError("A continuation must fall between notes or rests in every voice.")
-    result = {"title": title, "fifths": fifths, "beats": beats, "beat_type": beat_type, "measures": measures}
+    result = {"title": title, "fifths": fifths, **initial_meter, "measures": measures}
+    if opening_clef == "bass":
+        result["clef"] = "bass"
+    if score.get("sharedStaff"):
+        result["sharedStaff"] = True
     spans = normalize_spans(score.get("spans", []), measures)
     if spans:
         result["spans"] = spans
@@ -212,6 +279,15 @@ def transpose(score, steps: int, semitones: int) -> dict:
     for bar in result["measures"]:
         for chord in bar.get("chords", []):
             chord["symbol"] = transpose_symbol(chord["symbol"], shift_class)
+        for mark in bar.get("noteheads", []):
+            shifted = []
+            for source in mark["pitches"]:
+                letter, accidental, octave_text, _ = _token(source + ":q")
+                pitch, octave = _shift_pitch(letter, accidental, int(octave_text), steps, semitones)
+                if not 0 <= octave <= 9:
+                    raise ValueError("Transposing a chord exceeds the supported octave range.")
+                shifted.append(f"{pitch}{octave}")
+            mark["pitches"] = shifted
         for index, event in enumerate(bar["tokens"]):
             letter, accidental, octave_text, duration = _token(event)
             if letter is None:  # Rests carry no pitch.
@@ -232,29 +308,45 @@ def _key_alters(fifths):
     return {letter: 1 if fifths > 0 else -1 for letter in order[:abs(fifths)]}
 
 
-def _write_attributes(measure, score):
-    attributes = ET.SubElement(measure, "attributes")
-    _child(attributes, "divisions", 4)
-    _child(ET.SubElement(attributes, "key"), "fifths", score["fifths"])
+def _write_time(attributes, meter):
     time = ET.SubElement(attributes, "time")
-    _child(time, "beats", score["beats"])
-    _child(time, "beat-type", score["beat_type"])
+    _child(time, "beats", meter["beats"])
+    _child(time, "beat-type", meter["beat_type"])
+
+
+def _write_repeat(measure, forward):
+    line = ET.SubElement(measure, "barline", {"location": "left" if forward else "right"})
+    _child(line, "bar-style", "heavy-light" if forward else "light-heavy")
+    ET.SubElement(line, "repeat", {"direction": "forward" if forward else "backward"})
+
+
+def _write_clef(attributes, value):
     clef = ET.SubElement(attributes, "clef")
-    _child(clef, "sign", "G")
-    _child(clef, "line", 2)
+    _child(clef, "sign", "F" if value == "bass" else "G")
+    _child(clef, "line", 4 if value == "bass" else 2)
 
 
-def _write_events(measure, bar, key_alters, span_marks, voice, breaks):
+def _write_attributes(measure, score, units_per_tick):
+    attributes = ET.SubElement(measure, "attributes")
+    _child(attributes, "divisions", 4 * units_per_tick)
+    _child(ET.SubElement(attributes, "key"), "fifths", score["fifths"])
+    _write_time(attributes, score)
+    _write_clef(attributes, score.get("clef", "treble"))
+
+
+def _write_events(measure, bar, key_alters, span_marks, voice, breaks, units_per_tick, meter):
     # A harmony offset from the measure start can also fall within a held
     # note or in a bar where no melody notes have yet been entered.
     for chord in bar.get("chords", []):
-        write_harmony(measure, chord)
+        write_harmony(measure, chord, units_per_tick)
     previous = {}
+    beams = beam_marks(bar, meter)
     tick = 0
     for index, event in enumerate(bar["tokens"]):
-        if tick in breaks:
+        if tick_number(tick) in breaks:
             ET.SubElement(measure, "print", {"new-system": "yes"})
         letter, accidental, octave, duration = _token(event)
+        write_tempo(measure, bar, index)
         note = ET.SubElement(measure, "note")
         display = None
         if letter is None:
@@ -270,15 +362,24 @@ def _write_events(measure, bar, key_alters, span_marks, voice, breaks):
             if previous.get((letter, octave), key_alters.get(letter, 0)) != alter:
                 display = ACCIDENTALS[alter]
             previous[letter, octave] = alter
-        _child(note, "duration", DURATIONS[duration])
+        _child(note, "duration", int(event_duration(bar, index) * units_per_tick))
         span_marks.write_ties(note, bar["id"], index)
         if voice is not None:
             _child(note, "voice", voice)
-        _child(note, "type", TYPE[duration])
+        _child(note, "type", TYPE[duration[0]])
+        if duration.endswith("."):
+            ET.SubElement(note, "dot")
         if display is not None:
             _child(note, "accidental", display)
+        write_expression(note, bar, index)
+        for level, typ in beams.get(index, []):
+            beam = ET.Element("beam", {"number": str(level)})
+            beam.text = typ
+            position = next((i for i, child in enumerate(note) if child.tag == "notations"), len(note))
+            note.insert(position, beam)
         span_marks.write_notations(note, bar["id"], index)
-        tick += DURATIONS[duration]
+        write_noteheads(measure, note, bar, index, key_alters, previous)
+        tick += event_duration(bar, index)
     return tick
 
 
@@ -292,6 +393,12 @@ def export_xml(score) -> str:
     """Write simultaneous voices as separate treble parts sharing numbered measures."""
     score = validate_score(score)
     groups = measure_groups(score["measures"])
+    # Use integer XML durations for half ticks and retain four divisions for ordinary scores.
+    half_ticks = any(any(token.endswith((":s.", ":t")) for token in bar["tokens"])
+                     or any(at % 1 for at in bar.get("systemBreaks", []))
+                     or any(chord["at"] % 1 for chord in bar.get("chords", []))
+                     for bar in score["measures"])
+    units_per_tick = lcm(2 if half_ticks else 1, *(event_duration(bar, i).denominator for bar in score["measures"] for i in range(len(bar["tokens"]))))
     voices = sorted({voice for group in groups for voice in group})
     multipart = len(voices) > 1
     root = ET.Element("score-partwise", {"version": "4.0"})
@@ -299,15 +406,21 @@ def export_xml(score) -> str:
     planned = {}
     for group in groups:
         if group[1].get("systemBreaks"):
-            duration = max(bar_duration(bar) for bar in group.values())
+            duration = max(event_boundaries(bar)[-1] for bar in group.values())
             future = [tick for tick in group[1]["systemBreaks"] if tick > duration]
             if future:
                 # There is no sounding XML position yet for breaks on blank future beats.
                 # Preserve those layout guides without advancing the part clocks.
                 planned[group[1]["id"]] = future
-    if planned:
+    joined = [bar["id"] for bar in score["measures"] if bar.get("joinPrevious")]
+    if planned or joined or score.get("sharedStaff"):
         misc = ET.SubElement(ET.SubElement(root, "identification"), "miscellaneous")
-        ET.SubElement(misc, "miscellaneous-field", {"name": PLANNED_BREAKS}).text = json.dumps(planned)
+        if planned:
+            ET.SubElement(misc, "miscellaneous-field", {"name": PLANNED_BREAKS}).text = json.dumps(planned)
+        if joined:
+            ET.SubElement(misc, "miscellaneous-field", {"name": "scorelab.joined-lines.v1"}).text = json.dumps(joined)
+        if score.get("sharedStaff"):
+            ET.SubElement(misc, "miscellaneous-field", {"name": "scorelab.shared-staff.v1"}).text = "true"
     part_list = ET.SubElement(root, "part-list")
     if multipart:
         group_start = ET.SubElement(part_list, "part-group", {"type": "start", "number": "1"})
@@ -324,12 +437,17 @@ def export_xml(score) -> str:
 
     span_marks = SpanExporter(score.get("spans", []), score["measures"])
     key_alters = _key_alters(score["fifths"])
-    capacity = score["beats"] * 16 // score["beat_type"]
+    meter = score
+    current_clefs = {}
     for number, group in enumerate(groups, 1):
-        duration = max(bar_duration(bar) for bar in group.values())
+        meter = group[1].get("meter", meter)
+        capacity = meter["beats"] * 16 // meter["beat_type"]
+        duration = max(event_boundaries(bar)[-1] for bar in group.values())
         breaks = group[1].get("systemBreaks", [])
         for voice, part in parts.items():
             bar = group.get(voice)
+            previous_clef = current_clefs.get(voice, score.get("clef", "treble"))
+            current_clefs[voice] = bar.get("clef", previous_clef) if bar else previous_clef
             # Every part has one timed measure per slot. The encoded id distinguishes
             # an editable empty bar from a layout-only gap where this voice is absent.
             if bar is None:
@@ -343,26 +461,38 @@ def export_xml(score) -> str:
             measure = ET.SubElement(part, "measure", attrs)
             if group[1].get("newSystem"):
                 ET.SubElement(measure, "print", {"new-system": "yes"})
-            elif number > 1 and groups[number - 2][1].get("openEnd"):
+            elif number > 1 and groups[number - 2][1].get("openEnd") and not group[1].get("joinPrevious"):
                 # Distinguish the wrap owned by the previous open end from an independent + Line.
                 ET.SubElement(measure, "print", {"new-system": "yes", "id": f"{OPEN_WRAP_PREFIX}{voice}-{number}"})
             if number == 1:
-                _write_attributes(measure, score)
+                _write_attributes(measure, {**score, "clef": current_clefs[voice]}, units_per_tick)
+            elif "meter" in group[1] or current_clefs[voice] != previous_clef:
+                attributes = ET.SubElement(measure, "attributes")
+                if "meter" in group[1]:
+                    _write_time(attributes, meter)
+                if current_clefs[voice] != previous_clef:
+                    _write_clef(attributes, current_clefs[voice])
+            if group[1].get("repeatStart"):
+                _write_repeat(measure, True)
             written = 0
             if bar is not None:
-                written = _write_events(measure, bar, key_alters, span_marks, voice if multipart else None, breaks)
+                written = _write_events(measure, bar, key_alters, span_marks, voice if multipart else None, breaks, units_per_tick, meter)
             for tick in breaks:
                 if written <= tick <= duration:
                     # In a short or absent voice, split the normal alignment padding at each break.
                     if written < tick:
-                        _child(ET.SubElement(measure, "forward"), "duration", tick - written)
+                        _child(ET.SubElement(measure, "forward"), "duration", int((tick - written) * units_per_tick))
                     ET.SubElement(measure, "print", {"new-system": "yes"})
                     written = tick
             if written < duration:
                 # A trailing forward advances the part clock without inventing notes or rests.
-                _child(ET.SubElement(measure, "forward"), "duration", duration - written)
-            if group[1].get("openEnd"):
+                _child(ET.SubElement(measure, "forward"), "duration", int((duration - written) * units_per_tick))
+            if group[1].get("repeatEnd"):
+                _write_repeat(measure, False)
+            elif group[1].get("openEnd"):
                 _child(ET.SubElement(measure, "barline", {"location": "right"}), "bar-style", "none")
+    if score.get("sharedStaff"):
+        merge_staff_voices(root)
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode()
 
@@ -446,10 +576,12 @@ def _read_attrs(node, state, initial):
     clef = _one(node, "clef", False)
     if clef is not None:
         _allowed(clef, {"sign", "line", "clef-octave-change"})
-        if (_text(clef, "sign"), _text(clef, "line", False), _text(clef, "clef-octave-change", False)) not in (
-            ("G", "2", None), ("G", None, None), ("G", "2", "0")
-        ):
-            raise ValueError("Only an unshifted treble clef is supported.")
+        sign = _text(clef, "sign")
+        line = _text(clef, "line", False)
+        octave = _text(clef, "clef-octave-change", False)
+        if sign not in ("G", "F") or line not in (None, "2" if sign == "G" else "4") or octave not in (None, "0"):
+            raise ValueError("Use a standard treble or bass clef without an octave shift.")
+        state["clef"] = "bass" if sign == "F" else "treble"
     key = _one(node, "key", False)
     if key is not None:
         _allowed(key, {"fifths", "mode"})
@@ -463,13 +595,20 @@ def _read_attrs(node, state, initial):
     if time is not None:
         _allowed(time, {"beats", "beat-type"})
         meter = (_num(_text(time, "beats"), "beats"), _num(_text(time, "beat-type"), "beat type"))
-        if not initial and meter != (state["beats"], state["beat_type"]):
-            raise ValueError("Mid-score time signature changes are unsupported.")
+        _meter(*meter)
         state["beats"], state["beat_type"] = meter
 
 
+def _duration_ticks(node, divisions):
+    # MusicXML divisions can express a dotted value with a decimal duration.
+    raw = _text(node, "duration")
+    if not re.fullmatch(r"\+?(?:[0-9]{1,12}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})", raw):
+        raise ValueError("Expected a positive MusicXML duration.")
+    return Fraction(raw) * 4 / divisions
+
+
 def _read_note(note, state):
-    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "accidental", "stem", "staff", "beam", "tie", "notations"})
+    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "dot", "accidental", "stem", "staff", "beam", "tie", "notations", "time-modification", "chord"})
     if note.get("print-object") == "no" or any(name in note.attrib for name in ("attack", "release", "dynamics", "end-dynamics", "pizzicato")):
         raise ValueError("Hidden events and note playback overrides are unsupported.")
     if _text(note, "staff", False) not in (None, "1"):
@@ -480,10 +619,20 @@ def _read_note(note, state):
     state["voice"] = voice
     if state["divisions"] is None:
         raise ValueError("MusicXML must specify divisions before its first note.")
-    units = Fraction(_num(_text(note, "duration"), "duration") * 4, state["divisions"])
-    duration = BY_LENGTH.get(units)
-    if duration is None or _text(note, "type", False) not in (None, TYPE[duration]):
-        raise ValueError("Use plain whole, half, quarter, eighth or sixteenth durations.")
+    ratio = _one(note, "time-modification", False)
+    actual, normal = 1, 1
+    if ratio is not None:
+        _allowed(ratio, {"actual-notes", "normal-notes", "normal-type", "normal-dot"})
+        actual = _num(_text(ratio, "actual-notes"), "actual notes")
+        normal = _num(_text(ratio, "normal-notes"), "normal notes")
+        if not 1 <= actual <= 16 or not 1 <= normal <= 16 or actual == normal:
+            raise ValueError("Unsupported tuplet ratio.")
+    duration = BY_LENGTH.get(_duration_ticks(note, state["divisions"]) * Fraction(actual, normal))
+    written_type = _text(note, "type", False)
+    dot = _one(note, "dot", False) is not None
+    if (duration is None or written_type not in (None, TYPE[duration[0]]) or
+            ((written_type is not None or dot) and dot != duration.endswith("."))):
+        raise ValueError("Unsupported MusicXML duration or augmentation dot. The written value must agree with its timing.")
     pitch = _one(note, "pitch", False)
     rest = _one(note, "rest", False)
     if (pitch is None) == (rest is None):
@@ -520,10 +669,11 @@ def _bar_id(measure, index):
 def _read_part(part, voice):
     """Read one monophonic treble part; retain its ending clock for alignment."""
     _allowed(part, {"measure"})
-    state = {"fifths": 0, "beats": 4, "beat_type": 4, "divisions": None, "voice": None}
+    state = {"fifths": 0, "beats": 4, "beat_type": 4, "divisions": None, "voice": None, "clef": "treble"}
     measures = []
     span_marks = SpanImporter()
     endings = []
+    signature = None
     for index, measure in enumerate(part, 1):
         # Foreign files often omit measure ids. Scope generated ids to this voice.
         fallback = f"v{voice}-m{index}" if voice != 1 else f"m{index}"
@@ -532,13 +682,26 @@ def _read_part(part, voice):
         chords = []
         new_system = False
         open_end = False
+        printed_meter = False
+        printed_clef = False
+        repeats = set()
+        expression = {"fermatas": [], "tempos": [], "tuplets": [], "noteheads": []}
         breaks = set()
         padded = False
+        last_note = None
         cursor = 0  # Absolute sixteenths from this barline, regardless of XML divisions.
         try:
-            _allowed(measure, {"attributes", "note", "print", "barline", "harmony", "forward"})
+            _allowed(measure, {"attributes", "note", "print", "barline", "harmony", "forward", "direction"})
             for item in measure:
                 if item.tag == "attributes":
+                    if item.find("clef") is not None:
+                        if cursor:
+                            raise ValueError("Place a clef before the first event of its bar.")
+                        printed_clef = True
+                    if item.find("time") is not None:
+                        if cursor:
+                            raise ValueError("Place a time signature before the first event of its bar.")
+                        printed_meter = True
                     _read_attrs(item, state, index == 1 and not events)
                 elif item.tag == "forward":
                     # Closing silence aligns short parts. Internal offsets need explicit rests.
@@ -547,18 +710,34 @@ def _read_part(part, voice):
                         raise ValueError("A forward needs divisions and a supported staff.")
                     if state["voice"] and _text(item, "voice", False) not in (None, state["voice"]):
                         raise ValueError("Only one musical voice is supported in each part.")
-                    ticks = Fraction(_num(_text(item, "duration"), "forward duration") * 4, state["divisions"])
-                    if ticks.denominator != 1 or ticks <= 0:
-                        raise ValueError("A forward needs a positive duration in sixteenth-note ticks.")
+                    ticks = _duration_ticks(item, state["divisions"])
+                    if ticks <= 0:
+                        raise ValueError("A forward needs a positive duration in whole or half sixteenth-note ticks.")
                     padded = True
-                    cursor += int(ticks)
+                    cursor += tick_number(ticks)
                 elif item.tag == "note":
                     if padded:
                         raise ValueError("Use written rests for silence before a note within a part.")
                     token = _read_note(item, state)
-                    span_marks.read_note(item, bar_id, len(events))
-                    events.append(token)
-                    cursor += DURATIONS[_token(token)[3]]
+                    if item.find("chord") is not None:
+                        if not events or token.startswith("R:") or events[-1].startswith("R:") or token.partition(":")[2] != events[-1].partition(":")[2]:
+                            raise ValueError("Unsupported MusicXML chord: notes need a preceding pitched event with the same duration. Use independent voices for different durations.")
+                        previous_note = last_note
+                        if _duration_ticks(item, state["divisions"]) != _duration_ticks(previous_note, state["divisions"]):
+                            raise ValueError("Chord notes must share the same sounding duration.")
+                        if {mark.get("type") for mark in item.findall("tie")} != {mark.get("type") for mark in previous_note.findall("tie")}:
+                            raise ValueError("Partial chord ties need independent voices.")
+                        if not expression["noteheads"] or expression["noteheads"][-1]["index"] != len(events)-1:
+                            expression["noteheads"].append({"index": len(events)-1, "pitches": []})
+                        expression["noteheads"][-1]["pitches"].append(token.partition(":")[0])
+                    else:
+                        span_marks.read_note(item, bar_id, len(events))
+                        read_expression_note(item, len(events), expression)
+                        events.append(token)
+                        cursor += _duration_ticks(item, state["divisions"])
+                        last_note = item
+                elif item.tag == "direction":
+                    read_tempo_direction(item, len(events), expression)
                 elif item.tag == "harmony":
                     chords.append(read_harmony(item, cursor, state["divisions"]))
                 elif item.tag == "print":
@@ -570,28 +749,44 @@ def _read_part(part, voice):
                     if "yes" in flags:
                         if cursor:
                             # The MusicXML cursor is still inside this same logical measure.
-                            breaks.add(cursor)
+                            breaks.add(tick_number(cursor))
                         elif not (measures and measures[-1].get("openEnd") and
                                   item.get("id") == f"{OPEN_WRAP_PREFIX}{voice}-{index}"):
                             new_system = True
                 elif item.tag == "barline":
                     # Decorative bar styles may be regenerated, repeat/ending
                     # information changes performance and must be preserved.
-                    _allowed(item, {"bar-style"})
-                    if item.get("location", "right") == "right" and _text(item, "bar-style", False) == "none":
+                    _allowed(item, {"bar-style", "repeat"})
+                    location = item.get("location", "right")
+                    repeat = _one(item, "repeat", False)
+                    if repeat is not None:
+                        direction = repeat.get("direction")
+                        if ((location, direction) not in (("left", "forward"), ("right", "backward"))
+                                or repeat.get("times", "2") != "2" or repeat.get("after-jump", "no") != "no"):
+                            raise ValueError("Unsupported MusicXML repeat direction, location or play count.")
+                        repeats.add("repeatStart" if direction == "forward" else "repeatEnd")
+                    if location == "right" and _text(item, "bar-style", False) == "none":
                         open_end = True
         except ValueError as exc:
             raise ValueError(f"Measure {index}: {exc}") from exc
+        if expression.get("_active"):
+            raise ValueError("A tuplet must finish inside its bar.")
+        if signature is None:
+            signature = {name: state[name] for name in ("fifths", "beats", "beat_type")}
+        if printed_clef or index == 1:
+            expression["clef"] = state["clef"]
         measures.append({"id": bar_id, "tokens": events, "chords": chords, "newSystem": new_system,
-                         "openEnd": open_end, "systemBreaks": sorted(breaks)})
-        endings.append(cursor)
-    signature = {name: state[name] for name in ("fifths", "beats", "beat_type")}
+                         "openEnd": open_end, "systemBreaks": sorted(breaks), "_repeats": repeats,
+                         "_meter": (state["beats"], state["beat_type"]), "_printed_meter": printed_meter, **expression})
+        endings.append(tick_number(cursor))
+    if signature is None:
+        raise ValueError("A MusicXML part needs at least one measure.")
     return measures, endings, signature, span_marks.finish()
 
 
 def import_xml(data: bytes) -> dict:
     """Align the monophonic treble parts of a partwise score by musical measure."""
-    root = _parse_xml(data)
+    root = split_staff_voices(_parse_xml(data))
     if root.tag != "score-partwise":
         raise ValueError("Only partwise MusicXML scores are supported.")
     _allowed(root, {"work", "movement-number", "movement-title", "identification", "defaults", "credit", "part-list", "part"})
@@ -622,13 +817,14 @@ def import_xml(data: bytes) -> dict:
         signature = settings
         spans.extend(marks)
 
+    opening_clef = bars_by_voice[0][1][0].get("clef", "treble")
     planned_field = root.find(f"identification/miscellaneous/miscellaneous-field[@name='{PLANNED_BREAKS}']")
     try:
         planned = json.loads(planned_field.text or "{}") if planned_field is not None else {}
     except (ValueError, RecursionError) as exc:
         raise ValueError("Invalid planned system breaks in MusicXML layout metadata.") from exc
     if not isinstance(planned, dict) or any(
-        not isinstance(ticks, list) or any(type(tick) is not int for tick in ticks) for ticks in planned.values()
+        not isinstance(ticks, list) or any(not on_tick_grid(tick) for tick in ticks) for ticks in planned.values()
     ):
         raise ValueError("Invalid planned system breaks in MusicXML layout metadata.")
     measures = []
@@ -638,8 +834,15 @@ def import_xml(data: bytes) -> dict:
         breaks = set(planned.get(primary["id"], []))
         new_system = False
         open_end = False
+        repeats = set()
+        print_meter = False
+        effective = primary["_meter"]
         for voice, bars, endings in bars_by_voice:
             bar = bars[index]
+            if bar.pop("_meter") != effective:
+                raise ValueError(f"Measure {index+1}: linked voices need a common time signature.")
+            print_meter |= bar.pop("_printed_meter")
+            repeats.update(bar.pop("_repeats"))
             end = max(end, endings[index])
             # Collect layout from every part before placing it once on the primary bar.
             if bar.pop("newSystem", False):
@@ -658,6 +861,9 @@ def import_xml(data: bytes) -> dict:
             slot.append(bar)
         if end > max(bar_duration(bar) for bar in slot):
             raise ValueError("Use written rests to preserve silence after the last event in every voice.")
+        if index and print_meter:
+            primary["meter"] = _meter(*effective)
+        primary.update({sign: True for sign in repeats})
         if new_system:
             primary["newSystem"] = True
         if open_end:
@@ -665,5 +871,16 @@ def import_xml(data: bytes) -> dict:
         if breaks:
             primary["systemBreaks"] = sorted(breaks)
         measures.extend(slot)
+    joined_field = root.findtext("identification/miscellaneous/miscellaneous-field[@name='scorelab.joined-lines.v1']")
+    try:
+        joined = json.loads(joined_field) if joined_field else []
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid joined-line layout metadata.") from exc
+    primaries = {bar["id"]: bar for bar in measures if "startWith" not in bar}
+    if not isinstance(joined, list) or any(not isinstance(mid, str) or mid not in primaries for mid in joined):
+        raise ValueError("Invalid joined-line layout metadata.")
+    for mid in joined:
+        primaries[mid]["joinPrevious"] = True
     title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
-    return validate_score({"title": title, **signature, "measures": measures, "spans": spans})
+    shared = root.findtext("identification/miscellaneous/miscellaneous-field[@name='scorelab.shared-staff.v1']") == "true"
+    return validate_score({"title": title, **signature, "measures": measures, "spans": spans, "sharedStaff": shared, "clef": opening_clef})

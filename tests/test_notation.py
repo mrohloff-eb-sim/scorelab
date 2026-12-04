@@ -101,7 +101,7 @@ class NotationTests(TestCase):
 
     def test_validate_rejects_malformed_and_overlong_bars(self):
         score = from_tokens(["R:w"], "Bar")
-        for invalid in ("C:q", "C4:q.", "R:wxyz", "C-1:q"):
+        for invalid in ("C:q", "C4:q..", "R:wxyz", "C-1:q"):
             bad = deepcopy(score)
             bad["measures"][0]["tokens"] = [invalid]
             with self.subTest(token=invalid), self.assertRaises(ValueError):
@@ -119,7 +119,7 @@ class NotationTests(TestCase):
             (".//note", "<dot/>"),
             (".//note", "<lyric><text>la</text></lyric>"),
             (".//measure", "<harmony/>"),
-            (".//measure", '<barline><repeat direction="backward"/></barline>'),
+            (".//measure", '<barline><ending number="1" type="start"/></barline>'),
             (".//attributes", "<transpose><chromatic>-2</chromatic></transpose>"),
         ]:
             with self.subTest(markup=markup):
@@ -134,8 +134,10 @@ class NotationTests(TestCase):
             import_xml(serialize(root))
         root = ET.fromstring(base)
         ET.SubElement(root.findall(".//note")[1], "voice").text = "2"
-        with self.assertRaisesRegex(ValueError, "one musical voice"):
-            import_xml(serialize(root))
+        polyphonic = import_xml(serialize(root))
+        self.assertTrue(polyphonic["sharedStaff"])
+        self.assertEqual(len(polyphonic["measures"]), 4)
+        self.assertEqual(polyphonic["measures"][3]["tokens"], ["D4:q"])
         root = ET.fromstring(base)
         root.find(".//clef/sign").text = "F"
         with self.assertRaisesRegex(ValueError, "treble"):

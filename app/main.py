@@ -92,6 +92,10 @@ class Region(BaseModel):
     box: list[int] = Field(min_length=4, max_length=4)
 
 
+class ScanRegion(Region):
+    measure_ids: list[str] = Field(default_factory=list, max_length=1024)
+
+
 class Confirmation(Region):
     revision: int
     measure_ids: list[str] = Field(min_length=1)
@@ -335,14 +339,26 @@ def source_image(db, sid, region):
 
 
 @app.post("/api/scores/{sid}/recognize")
-def recognize(sid: str, body: Region):
+def recognize(sid: str, body: ScanRegion):
+    from .voices import bar_meters
     with store.connect(DATA) as db:
         image = source_image(db, sid, body).crop(tuple(body.box))
+        document = json.loads(store.current(db, sid)["document"])
+        meters = bar_meters(document)
+        targets = body.measure_ids or [document["measures"][0]["id"]]
+        if any(mid not in meters for mid in targets):
+            raise HTTPException(422, "A selected scan target no longer exists.")
+        from .clefs import bar_clefs
+        clefs = bar_clefs(document)
+        if any(clefs[mid] == "bass" for mid in targets):
+            raise HTTPException(422, "The current scan model is trained for treble clef. Enter bass-clef notes manually.")
+        selected_meters = [meters[mid] for mid in targets]
+        capacities = [m["beats"] * 16 // m["beat_type"] for m in selected_meters]
     path = model_path()
     if not path.is_file() or find_spec("torch") is None:
         raise HTTPException(503, "Install the machine-learning dependencies and configure a trained checkpoint to scan.")
     # Import lazily so editing, uploads and verification work with only the base install.
-    from scanner.infer import load_model, predict_with_model
+    from scanner.infer import load_model, scan_with_model
     import torch
     with inference_lock:
         torch.set_num_threads(min(4, os.cpu_count() or 1))
@@ -351,8 +367,8 @@ def recognize(sid: str, body: Region):
             version = checkpoint_version(stream)
             stream.seek(0)
             model = load_model(stream)
-        tokens = predict_with_model(image, model)
-    return {"tokens": tokens, "model": version}
+        result = scan_with_model(image, model, capacities[0], capacities[1:])
+    return {**result, "model": version, "meters": selected_meters}
 
 
 @app.post("/api/scores/{sid}/verify")

@@ -1,9 +1,10 @@
+import {paddingRests} from './durations.js';
 import {boundaries} from './region-ranges.js';
 import {voiceGroups} from './voices.js';
 
 // A line may pass through silence, but every sounding note or rest stays on one staff.
 function allowedBreak(lanes, tick, capacity) {
-  return Number.isInteger(tick) && tick > 0 && tick < capacity &&
+  return Number.isFinite(tick) && tick > 0 && tick < capacity &&
     lanes.every(ticks => tick >= ticks.at(-1) || ticks.includes(tick));
 }
 
@@ -29,9 +30,8 @@ export function toggleContinuation(primary, tick) {
 
 export function pruneContinuations(score) {
   // After duration, meter or voice edits, keep all breaks still possible at their saved ticks.
-  const capacity=score.beats*16/score.beat_type;
   let removed=0;
-  for (const {primary,bars} of voiceGroups(score)) {
+  for (const {primary,bars,capacity} of voiceGroups(score)) {
     if (!primary.systemBreaks?.length) continue;
     const lanes=bars.map(boundaries);
     const next=primary.systemBreaks.filter(tick=>allowedBreak(lanes,tick,capacity));
@@ -49,9 +49,8 @@ export function restsUntilFragment(primary, written, fragmentStart) {
   const rests=[];
   for (const stop of primary.systemBreaks || []) {
     if (stop>written && stop<=fragmentStart) {
-      for (const [ticks,duration] of [[16,'w'],[8,'h'],[4,'q'],[2,'e'],[1,'s']]) {
-        while (written+ticks<=stop) { rests.push('R:'+duration); written+=ticks; }
-      }
+      rests.push(...paddingRests(stop - written));
+      written = stop;
     }
   }
   return rests;

@@ -5,10 +5,11 @@ import json
 
 from fastapi import APIRouter, HTTPException
 from PIL import Image
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 from . import store
 from .notation import DURATIONS
+from .voices import bar_duration
 from .mapping_ranges import crop_training_reason, describe_ranges
 from research import feedback
 
@@ -16,8 +17,8 @@ from research import feedback
 class BarRange(BaseModel):
     # A range covers [start, end) in sixteenths; a visible ending barline is optional.
     measure_id: str
-    start: StrictInt
-    end: StrictInt
+    start: StrictInt | StrictFloat
+    end: StrictInt | StrictFloat
     barline: StrictBool | None = None
 
 
@@ -43,7 +44,7 @@ def _describe(document, ranges, box):
 def _whole_ranges(document, ids):
     selected = set(ids)
     return [{"measure_id": bar["id"], "start": 0,
-             "end": sum(DURATIONS[token.rsplit(":", 1)[1]] for token in bar["tokens"])}
+             "end": bar_duration(bar)}
             for bar in document["measures"] if bar["id"] in selected]
 
 

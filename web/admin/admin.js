@@ -61,6 +61,13 @@ function make(tag, label, className) {
   return node;
 }
 
+function metricText(label, m) {
+  if (!Number.isFinite(m?.symbol_error_rate)) return `${label} was not measured`;
+  const rate = (100*m.symbol_error_rate).toLocaleString(undefined, {maximumSignificantDigits:3});
+  const groups = Number.isInteger(m.groups) ? `, ${m.groups} ${m.groups === 1 ? "work" : "works"}` : "";
+  return `${label} ${rate}% symbol error (${m.token_edits} edits / ${m.reference_tokens} tokens, ${m.staves} crops${groups})`;
+}
+
 function createCandidate(item, disabled) {
   const row = make("article", null, "candidate");
   const info = make("div", null, "candidate-information");
@@ -70,15 +77,16 @@ function createCandidate(item, disabled) {
     : item.id;
   info.append(make("h3", title));
   const stats = [item.mode === "create" ? "Created from scratch" : "Retrained", `${item.epochs} epoch${item.epochs === 1 ? "" : "s"}`];
-  if (Number.isFinite(item.validation?.symbol_error_rate)) {
-    const rate = (100 * item.validation.symbol_error_rate).toLocaleString(undefined, {maximumFractionDigits: 1});
-    stats.push(`${rate}% validation symbol error`);
-  }
+  stats.push(metricText("Validation", item.validation), metricText("Test", item.test));
   info.append(make("small", stats.join(" · ")));
   const details = make("details", null);
   details.dataset.candidate = item.id;
   details.append(make("summary", "Run details"), make("p", `Run ID: ${item.id}`));
   if (item.counts) details.append(make("p", countsText(item.counts)));
+  if (item.seed != null) details.append(make("p", `Run seed ${item.seed} · Selected epoch ${item.selected_epoch}`));
+  for (const [source, metric] of Object.entries(item.test?.by_source || {})) {
+    details.append(make("p", metricText(`Test · ${source}`, metric)));
+  }
   info.append(details);
   row.append(info);
   if (item.active) {
@@ -116,6 +124,7 @@ function render() {
   const disabled = pendingAction || !online || running || !state.ml_available;
   byId("start").disabled = disabled;
   byId("epochs").disabled = disabled;
+  byId("seed").disabled = disabled;
   setText(byId("start"), hasModel ? "Retrain model" : "Create model");
   setText(byId("run-description"), hasModel
     ? "Continue from the scanner in use with generated samples and eligible reviewed regions."
@@ -144,6 +153,10 @@ function render() {
     setText(byId("job-error"), job.error || "");
     byId("job-counts").hidden = !job.counts;
     setText(byId("job-counts"), job.counts ? countsText(job.counts) : "");
+    byId("job-metrics").hidden = !job.latest_validation && !job.validation;
+    const metrics = running ? metricText("Latest validation", job.latest_validation)
+      : [metricText("Selected validation", job.validation), metricText("Test", job.test)].join(" · ");
+    setText(byId("job-metrics"), metrics);
   }
   renderCandidates(state.candidates, disabled);
 }
@@ -189,7 +202,8 @@ async function change(path, body, successMessage) {
 byId("start-form").addEventListener("submit", event => {
   event.preventDefault();
   if (!byId("start").disabled) {
-    change(`${api}/jobs`, {epochs: byId("epochs").valueAsNumber}, "Training job requested.");
+    const seed = byId("seed");
+    change(`${api}/jobs`, {epochs: byId("epochs").valueAsNumber, seed: seed.value === "" ? null : seed.valueAsNumber}, "Training job requested.");
   }
 });
 refresh();

@@ -9,24 +9,36 @@ import hashlib
 import json
 import math
 import random
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 PITCHES = ("C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5", "D5", "E5", "F5", "G5", "A5")
 TICKS = {"e": 1, "q": 2, "h": 4}
 
 
-def _melody(rng):
-    # Work in eighth-note units so every generated measure fills four beats.
+METERS = ((4, 4), (4, 4), (3, 4), (2, 4), (6, 8), (3, 8))
+ACCIDENTALS = {"C": "#", "D": "b#", "E": "b", "F": "#", "G": "b#", "A": "b#", "B": "b"}
+
+
+def _melody(rng, meter):
+    capacity = meter[0] * 8 // meter[1]
     tokens = []
-    for _ in range(rng.choice((1, 1, 2))):
-        remaining = 8
+    for _ in range(rng.choice((1, 1, 2, 2, 3, 4))):
+        remaining = capacity
         while remaining:
             durations = [name for name, ticks in TICKS.items() if ticks <= remaining]
+            if not tokens:
+                # Leave a genuine inter-note cut in the first measure for partial scans.
+                durations = [d for d in durations if TICKS[d] < capacity]
             duration = rng.choice(durations)
             pitch = "R" if rng.random() < 0.13 else rng.choice(PITCHES)
+            if pitch != "R" and rng.random() < .09:
+                pitch = pitch[0] + rng.choice(ACCIDENTALS[pitch[0]]) + pitch[1:]
+            if tokens and tokens[-1] != "|" and rng.random() < .12:
+                pitch = tokens[-1].split(":")[0]
             tokens.append(f"{pitch}:{duration}")
             remaining -= TICKS[duration]
         tokens.append("|")
@@ -101,41 +113,94 @@ def _flag(pen, x, y, gap, up):
     pen.polygon([(x+a*gap, y+sign*b*gap) for a,b in offsets])
 
 
-def _render(tokens, seed, variant):
-    rng = random.Random(seed)
-    g = rng.choice((8, 9, 10))
-    top = 3.2*g + rng.uniform(-1, 1)
-    left = rng.randint(8, 13)
-    x = left + 6.7*g
-    beat = 0
-    events = []
+@lru_cache(maxsize=96)
+def _font(size):
+    return ImageFont.load_default(size=size)
+
+
+def _accidental(pen, x, y, g, symbol):
+    if symbol == "#":
+        for dx in (-.20, .20):
+            pen.line([(x+dx*g,y-.9*g), (x+dx*g,y+.86*g)], .13*g)
+        for dy in (-.31, .30):
+            pen.line([(x-.43*g,y+(dy+.13)*g), (x+.43*g,y+(dy-.13)*g)], .20*g)
+    elif symbol == "b":
+        pen.line([(x-.2*g,y-1.42*g), (x-.2*g,y+.55*g), (x+.27*g,y+.12*g),
+                  (x+.33*g,y-.16*g), (x+.18*g,y-.31*g), (x-.2*g,y-.14*g)], .16*g)
+    else:
+        pen.line([(x-.22*g,y-.95*g), (x-.22*g,y+.42*g), (x+.23*g,y+.23*g),
+                  (x+.23*g,y-.43*g), (x-.22*g,y-.24*g)], .17*g)
+        pen.line([(x+.23*g,y+.23*g), (x+.23*g,y+.96*g)], .14*g)
+
+
+def _written_accidentals(tokens):
+    state = {}
     for token in tokens:
         if token == "|":
+            state.clear()
+        elif not token.startswith("R:"):
+            pitch = token.split(":")[0]
+            position, accidental = pitch[0]+pitch[-1], pitch[1:-1]
+            previous = state.get(position, "")
+            state[position] = accidental
+            yield accidental or ("natural" if previous else "")
+            continue
+        yield ""
+
+
+def _render(tokens, seed, variant, meter=(4, 4)):
+    rng = random.Random(seed)
+    g = rng.choice((8, 9, 10))
+    top = g * rng.uniform(2.7, 3.7)
+    left = rng.randint(8, 13)
+    clef = rng.random() < .83
+    show_meter = clef and rng.random() < .55
+    x = left + (1.45 + 3.1*clef + 2.2*show_meter)*g
+    spacing = rng.uniform(.86, 1.22) if variant == 0 else rng.uniform(1.0, 2.65)
+    beam_pairs = rng.random() < .72
+    beat = 0
+    events = []
+    signs = list(_written_accidentals(tokens))
+    for token, sign in zip(tokens, signs):
+        if token == "|":
             events.append((token, x, None, beat))
-            x += 2.0*g
+            x += rng.uniform(1.4, 2.6)*g
             beat = 0
             continue
         pitch, duration = token.split(":")
         # E4 lies on the bottom line, C4 on the first ledger below.
-        y = None if pitch == "R" else top + (5-PITCHES.index(pitch)/2)*g
+        if sign:
+            x += .95*g
+        y = None if pitch == "R" else top + (5-PITCHES.index(pitch[0]+pitch[-1])/2)*g
         events.append((token, x, y, beat))
-        x += g * ({"e": 2.35, "q": 2.8, "h": 3.35}[duration] + rng.uniform(-.12, .12))
+        x += g * spacing * ({"e": 2.35, "q": 2.8, "h": 3.35}[duration] + rng.uniform(-.18, .24))
         beat += TICKS[duration]
     right = events[-1][1]
-    width, height = math.ceil(right+left), math.ceil(top+7.7*g)
+    width, height = math.ceil(right+left), math.ceil(top+rng.uniform(7.0,8.35)*g)
     scale = 3
-    paper = rng.randint(241, 255)
+    paper = rng.randint(205 if variant else 238, 255)
     img = Image.new("L", (width*scale, height*scale), paper)
     pen = _Pen(img, rng.randint(7, 42), scale)
     for line in range(5):
         y = top + line*g
         pen.line([(left, y), (right, y)], rng.uniform(.72, 1.0))
-    _clef(pen, left+1.7*g, top+3*g, g)
-    # A stacked 4/4 explicitly identifies the measure length in each staff crop.
-    for y in (top, top+2*g):
-        fx = left+4.25*g
-        pen.line([(fx+.3*g,y+.12*g),(fx-.6*g,y+1.18*g),(fx+.48*g,y+1.18*g)], .21*g)
-        pen.line([(fx+.23*g,y+.22*g),(fx+.23*g,y+1.75*g)], .23*g)
+    if clef:
+        _clef(pen, left+1.7*g, top+3*g, g)
+    if show_meter:
+        for i, digit in enumerate(meter):
+            pen.draw.text(((left+4.3*g)*scale, (top+(1+2*i)*g)*scale), str(digit),
+                          font=_font(round(2.35*g*scale)), fill=pen.ink, anchor="mm")
+    chord_text = variant and rng.random() < .58
+    lyrics = variant and rng.random() < .58
+    for index, (token, nx, _, onset) in enumerate(events):
+        if token == "|":
+            continue
+        if chord_text and onset == 0:
+            pen.draw.text((nx*scale, (top-1.9*g)*scale), rng.choice(("C", "F", "G7", "Am", "Dm")),
+                          anchor="mm", font=_font(round(1.3*g*scale)), fill=pen.ink)
+        if lyrics and index % 2 == 0:
+            pen.draw.text((nx*scale, (top+6.6*g)*scale), rng.choice(("la", "do", "mi", "so", "ah")),
+                          anchor="mm", font=_font(round(1.25*g*scale)), fill=pen.ink)
 
     i = 0
     while i < len(events):
@@ -150,15 +215,18 @@ def _render(tokens, seed, variant):
             i += 1
             continue
         # Beam eighth notes together when they occupy the same quarter-note beat.
-        pair = (duration == "e" and beat % 2 == 0 and i+1 < len(events)
+        pair = (beam_pairs and duration == "e" and beat % 2 == 0 and i+1 < len(events)
                 and events[i+1][0].endswith(":e") and events[i+1][2] is not None)
         notes = events[i:i+(2 if pair else 1)]
         up = sum(note[2] for note in notes)/len(notes) > top+2*g
         anchor = min(note[2] for note in notes) if up else max(note[2] for note in notes)
         stem_base = anchor + (-3.15 if up else 3.15)*g
         beam = []
-        for tok, nx, ny, _ in notes:
-            if tok.startswith("C4:"):
+        for offset, (tok, nx, ny, _) in enumerate(notes):
+            note = tok.split(":")[0]
+            if signs[i+offset]:
+                _accidental(pen, nx-1.18*g, ny, g, signs[i+offset])
+            if note[0] == "C" and note[-1] == "4":
                 pen.line([(nx-.93*g,ny),(nx+.93*g,ny)], .13*g)
             pen.polygon(_ellipse(nx, ny, .64*g, .43*g))
             if duration == "h":
@@ -179,12 +247,13 @@ def _render(tokens, seed, variant):
     angle = 0.
     if variant > 0:
         # Simulate capture artifacts, preserving musical content and the original split.
-        angle = rng.uniform(-1.35,1.35)
+        max_angle = min(1.8, math.degrees(math.atan(1.8*g / width)))
+        angle = rng.uniform(-max_angle, max_angle)
         img = img.rotate(angle, Image.Resampling.BICUBIC, fillcolor=paper)
         img = img.filter(ImageFilter.GaussianBlur(rng.uniform(.15,.55)))
         arr = np.asarray(img, dtype=np.float32)
         noise = np.random.default_rng(seed).normal(0, rng.uniform(.8,2.7), arr.shape)
-        shade = np.linspace(-rng.uniform(1,18), 0, width, dtype=np.float32)
+        shade = np.linspace(-rng.uniform(1,38), 0, width, dtype=np.float32)
         img = Image.fromarray(np.uint8(np.clip(arr + noise + shade, 0, 255)))
     # Keep the known extent of the five ruling lines as a layout evaluation label.
     # The layout API adds context above and below these lines for clefs and stems.
@@ -201,7 +270,7 @@ def _render(tokens, seed, variant):
     # One cut within the first bar yields two excerpts from the same printed notes.
     # Cut between noteheads; the little shared margin retains ink from beams and stems.
     first_bar = tokens.index("|")
-    split = first_bar // 2
+    split = rng.randrange(1, first_bar)
     boundary = (events[split-1][1] + events[split][1]) / 2
     img.info["snippet_cut"] = (split, round(boundary), max(1, round(.20*g)))
     return img
@@ -233,37 +302,42 @@ def _snippet_rows(out, img, row):
         name = f"{row['image'][:-4]}-part{number}.png"
         box = [left, 0, right, img.height]
         img.crop(tuple(box)).save(out/name)
-        yield dict(image=name, tokens=row["tokens"][start:stop], source=row["source"],
+        yield dict(image=name, tokens=row["tokens"][start:stop], source=row["source"], meter=row["meter"],
                    style=row["style"], group=row["group"], split=row["split"],
                    parent_image=row["image"], box=box, ranges=ranges)
 
 
-def generate(out, pieces=150, seed=7, variants=2, snippets=False):
+def generate(out, pieces=512, seed=7, variants=2, snippets=False):
     if pieces < 3 or variants < 1:
         raise ValueError("Choose at least three pieces and one variant to cover all splits.")
     out = Path(out)
     (out/"images").mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
-    groups = {}
-    while len(groups) < pieces:
-        melody = _melody(rng)
-        group = hashlib.sha256(" ".join(melody).encode()).hexdigest()[:20]
-        groups.setdefault(group, melody)
-    # Shuffle entire melodies before augmentation. Each held-out split has at least one.
-    ids = list(groups)
-    rng.shuffle(ids)
+    # A family always belongs to the same partition, even if a later job draws it again.
+    # Exclude works from the two legacy corpora whose partitions were shuffled by run.
+    excluded = set(Path(__file__).with_name("legacy_families.txt").read_text().splitlines())
     n_eval = max(1, round(.10*pieces))
+    remaining = {"train": pieces-2*n_eval, "val": n_eval, "test": n_eval}
+    groups = {}
+    while any(remaining.values()):
+        meter = rng.choice(METERS)
+        melody = _melody(rng, meter)
+        group = hashlib.sha256(" ".join(melody).encode()).hexdigest()[:20]
+        bucket = int(group[:8], 16) % 100
+        split = "test" if bucket < 10 else "val" if bucket < 20 else "train"
+        if remaining[split] and group not in groups and group not in excluded:
+            groups[group] = melody, meter, split
+            remaining[split] -= 1
     counts = {"train": 0, "val": 0, "test": 0}
     with (out/"manifest.jsonl").open("w", encoding="utf-8") as handle:
-        for index, group in enumerate(ids):
-            split = "test" if index < n_eval else "val" if index < 2*n_eval else "train"
+        for group, (melody, meter, split) in groups.items():
             for variant in range(variants):
                 # Hash the rendering seed to make individual examples reproducible.
                 value = hashlib.sha256(f"{group}/{variant}/{seed}".encode()).digest()
-                img = _render(groups[group], int.from_bytes(value[:8], "big"), variant)
+                img = _render(melody, int.from_bytes(value[:8], "big"), variant, meter)
                 name = f"images/{group}-{variant}.png"
                 img.save(out/name)
-                row = dict(image=name, tokens=groups[group], group=group, split=split,
+                row = dict(image=name, tokens=melody, meter=list(meter), group=group, split=split,
                            staff_lines_box=img.info["staff_lines_box"],
                            source="synthetic", style="print" if variant == 0 else "simulated_photo")
                 handle.write(json.dumps(row) + "\n")
@@ -278,7 +352,7 @@ def generate(out, pieces=150, seed=7, variants=2, snippets=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--pieces", type=int, default=150)
+    parser.add_argument("--pieces", type=int, default=512)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--variants", type=int, default=2)
     parser.add_argument("--snippets", action="store_true", help="also render two overlapping excerpts per staff")

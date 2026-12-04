@@ -8,6 +8,7 @@ from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -26,6 +27,7 @@ from research.feedback import reviewed_coverage, reviewed_rows
 class TrainingRequest(BaseModel):
     # Bound one interactive CPU job while allowing longer experiments from the CLI.
     epochs: int = Field(default=3, ge=1, le=100)
+    seed: int | None = Field(default=None, ge=0, le=2**32-1)
 
 
 @contextmanager
@@ -38,7 +40,17 @@ def _database(data):
             id TEXT PRIMARY KEY, created_at TEXT NOT NULL, mode TEXT NOT NULL,
             status TEXT NOT NULL, stage TEXT NOT NULL, epochs INTEGER NOT NULL,
             epoch INTEGER DEFAULT 0, validation TEXT, counts TEXT, error TEXT,
-            checkpoint_hash TEXT)""")
+            checkpoint_hash TEXT, seed INTEGER, selected_epoch INTEGER,
+            latest_validation TEXT, test TEXT)""")
+        # Older jobs measured only the selected epoch's validation score.
+        extra = {"seed": "INTEGER", "selected_epoch": "INTEGER", "latest_validation": "TEXT", "test": "TEXT"}
+        if extra.keys() - {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
+                for name, kind in extra.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
         # A multi-process server still admits just one interactive job at a time.
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_admin_job ON jobs((1))
                       WHERE status IN ('queued','running')""")
@@ -69,9 +81,9 @@ def _model_version(path, identity):
 
 
 def _job(row):
-    # Convert the two nested JSON fields once for both polling and candidate history.
+    # Historical rows keep a null test result until a test was actually measured.
     item = dict(row)
-    for field in ("counts", "validation"):
+    for field in ("counts", "validation", "latest_validation", "test"):
         item[field] = json.loads(item[field]) if item[field] else None
     item.pop("checkpoint_hash")
     return item
@@ -140,10 +152,12 @@ def _launch(data, job_id):
     Thread(target=process.wait, daemon=True).start()
 
 
-def _start(data, get_model, epochs):
+def _start(data, get_model, epochs, seed=None):
     if find_spec("torch") is None:
         raise HTTPException(503, "Install requirements-ml.txt in the environment running ScoreLab.")
     job_id = uuid.uuid4().hex
+    if seed is None:
+        seed = secrets.randbits(32)
     folder = _folder(data, job_id)
     with _database(data) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -157,8 +171,8 @@ def _start(data, get_model, epochs):
             if mode == "retrain":
                 # Keep the parent weights stable even if the configured file changes later.
                 shutil.copyfile(model, folder / "parent.pt")
-            db.execute("""INSERT INTO jobs(id,created_at,mode,status,stage,epochs)
-                          VALUES (?,?,?,'queued','Queued',?)""", (job_id, _timestamp(), mode, epochs))
+            db.execute("""INSERT INTO jobs(id,created_at,mode,status,stage,epochs,seed)
+                          VALUES (?,?,?,'queued','Queued',?,?)""", (job_id, _timestamp(), mode, epochs, seed))
         except BaseException:
             shutil.rmtree(folder)
             raise
@@ -177,20 +191,24 @@ def _fail(data, job_id, exc):
                    (f"{type(exc).__name__}: {exc}"[:1200], job_id))
 
 
-def _synthetic(data):
+def _synthetic(data, folder, seed):
     from scanner.generate import generate
-    cache = data / "candidates" / "admin-synthetic-snippets-v1"
-    if not (cache / "manifest.jsonl").is_file():
-        # Generate to a temporary directory, so an interrupted run leaves no partial cache.
-        with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
-            built = Path(temp) / "dataset"
-            generate(built, pieces=24, seed=613, variants=2, snippets=True)
-            built.rename(cache)
+    cache = folder / "synthetic"
+    if (cache / "manifest.jsonl").is_file():
+        return cache / "manifest.jsonl"
+    fixed = data / "pretraining" / "fixed-crops.jsonl"
+    if fixed.is_file():
+        return fixed
+    # Workspaces without a fixed corpus can generate their own reproducible base.
+    with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+        built = Path(temp) / "dataset"
+        generate(built, pieces=256, seed=seed, variants=2, snippets=True)
+        built.rename(cache)
     return cache / "manifest.jsonl"
 
 
 def run_worker(data, job_id):
-    """Capture eligible reviews, fit the candidate, then publish its validation metrics."""
+    """Fit on training examples, select on validation, score the saved weights on test."""
     from research.loop import assemble
     folder = _folder(data, job_id)
     with closing(sqlite3.connect(folder / "worker.sqlite3", timeout=0)) as lease:
@@ -200,10 +218,11 @@ def run_worker(data, job_id):
                 row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
                 if not row or row["status"] != "queued":
                     return
-                db.execute("UPDATE jobs SET status='running',stage='Preparing dataset' WHERE id=?", (job_id,))
+                seed = row["seed"] if row["seed"] is not None else secrets.randbits(32)
+                db.execute("UPDATE jobs SET status='running',stage='Preparing dataset',seed=? WHERE id=?", (seed, job_id))
             # Fit only training rows; validation picks the epoch and test stays outside the trainer.
             counts = {name: 0 for name in ("train", "val", "test", "verified_train", "verified_val", "verified_test")}
-            rows, _ = assemble(data, _synthetic(data), reviewed_rows(data), review_counts=counts)
+            rows, _ = assemble(data, _synthetic(data, folder, seed), reviewed_rows(data), review_counts=counts)
             manifest = folder / "train-val.jsonl"
             with manifest.open("w", encoding="utf-8") as fit, (folder / "held-out.jsonl").open("w", encoding="utf-8") as held:
                 for example in rows:
@@ -211,30 +230,39 @@ def run_worker(data, job_id):
                     counts[split] += 1
                     if any(item.get("verified") is True for item in example.get("provenance", [])):
                         counts["verified_" + split] += 1
+                    # The manifests can be reopened after the workspace is moved.
+                    example["image"] = Path(os.path.relpath(example["image"], folder)).as_posix()
+                    for origin in example.get("provenance", []):
+                        if "parent_image" in origin:
+                            origin["parent_image"] = Path(os.path.relpath(origin["parent_image"], folder)).as_posix()
                     print(json.dumps(example, ensure_ascii=False), file=held if split == "test" else fit)
-            if not counts["train"] or not counts["val"]:
-                raise ValueError("The dataset needs independent training and validation groups.")
+            if not all(counts[s] for s in ("train", "val", "test")):
+                raise ValueError("The dataset needs independent training, validation and test groups.")
             with _database(data) as db:
                 db.execute("UPDATE jobs SET stage='Training',counts=? WHERE id=?", (json.dumps(counts), job_id))
             from scanner import train
-            from scanner.infer import load_model
             checkpoint = folder / "candidate.pt"
-            args = ["--manifest", str(manifest), "--output", str(checkpoint), "--epochs", str(row["epochs"])]
+            args = ["--manifest", str(manifest), "--output", str(checkpoint), "--epochs", str(row["epochs"]),
+                    "--seed", str(seed), "--review-repeats", "16"]
             if row["mode"] == "retrain":
                 args.extend(["--init-checkpoint", str(folder / "parent.pt"), "--lr", "0.00015"])
 
             def progress(event):
-                # Retain the validation result of the checkpoint saved for this run.
+                metrics = json.dumps(event["validation"])
                 with _database(data) as db:
-                    db.execute("""UPDATE jobs SET epoch=?,validation=COALESCE(?,validation) WHERE id=?""",
-                               (event["epoch"], json.dumps(event["validation"]) if event["saved_checkpoint"] else None,
-                                job_id))
+                    db.execute("""UPDATE jobs SET epoch=?,latest_validation=?,validation=COALESCE(?,validation),
+                               selected_epoch=COALESCE(?,selected_epoch) WHERE id=?""",
+                               (event["epoch"], metrics, metrics if event["saved_checkpoint"] else None,
+                                event["epoch"] if event["saved_checkpoint"] else None, job_id))
 
             train.main(args, on_epoch=progress)
-            load_model(checkpoint)  # Only a checkpoint accepted by the scanner can be activated.
             with _database(data) as db:
-                db.execute("UPDATE jobs SET status='succeeded',stage='Candidate ready',checkpoint_hash=? WHERE id=?",
-                           (_hash(checkpoint), job_id))
+                db.execute("UPDATE jobs SET stage='Evaluating held-out test' WHERE id=?", (job_id,))
+            test = train.main(["--manifest", str(folder / "held-out.jsonl"), "--output", str(checkpoint),
+                               "--evaluate-only", "--split", "test"])
+            with _database(data) as db:
+                db.execute("UPDATE jobs SET status='succeeded',stage='Candidate ready',checkpoint_hash=?,test=? WHERE id=?",
+                           (_hash(checkpoint), json.dumps(test), job_id))
         except Exception as exc:
             traceback.print_exc()
             _fail(data, job_id, exc)
@@ -277,7 +305,7 @@ def training_router(data_dir, current_model, active_target, bundled_model):
 
     @router.post("/jobs", status_code=202)
     def start(body: TrainingRequest):
-        return _start(data_dir(), current_model, body.epochs)
+        return _start(data_dir(), current_model, body.epochs, body.seed)
 
     @router.post("/candidates/{job_id}/activate")
     def activate(job_id: str):

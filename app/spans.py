@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from xml.etree import ElementTree as ET
+from .polyphony import note_pitches
 from .voices import bar_duration, measure_groups
 
 
@@ -71,7 +72,7 @@ def normalize_spans(value, measures):
             adjacent = (a == b and j == i + 1) or (
                 end_slot == start_slot + 1 and i == len(first) - 1 and j == 0
                 and bar_duration(measures[a]) == durations[start_slot])
-            if not adjacent or first[i].partition(":")[0] != last[j].partition(":")[0]:
+            if not adjacent or sorted(note_pitches(measures[a], i)) != sorted(note_pitches(measures[b], j)):
                 raise ValueError("Ties connect consecutive notes with the same spelled pitch and octave.")
         key = (start, end, kind)
         if key in spans:
@@ -104,7 +105,9 @@ class SpanExporter:
         marks = self.by_note.get((bar_id, index))
         if not marks:
             return
-        notations = ET.SubElement(note, "notations")
+        notations = note.find("notations")
+        if notations is None:
+            notations = ET.SubElement(note, "notations")
         # A chain's incoming mark precedes its outgoing mark on the shared note.
         for kind, mark, number in marks:
             attrs = {"type": mark}
@@ -138,6 +141,8 @@ class SpanImporter:
                     if typ == "continue" and self.tie is not None:
                         continue
                     visible.append(typ)
+                elif mark.tag in ("fermata", "tuplet"):
+                    continue
                 elif mark.tag == "slur":
                     self.read_slur(mark, ref)
                 else:

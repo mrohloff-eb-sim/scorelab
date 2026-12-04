@@ -38,7 +38,7 @@
         </div>
         <div class="toolrow" aria-label="Notation tools">
           <div class="tool-group"><button class="icon" id="undo" aria-label="Undo" title="Undo (Ctrl/Cmd+Z)">↶</button><button class="icon" id="redo" aria-label="Redo" title="Redo (Ctrl/Cmd+Shift+Z)">↷</button></div>
-          <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option></select></div>
+          <div class="tool-group"><label class="sr" for="duration">Note duration</label><select id="duration" title="Note duration"><option value="w">Whole</option><option value="h">Half</option><option value="q" selected>Quarter</option><option value="e">Eighth</option><option value="s">Sixteenth</option><option value="t">Thirty-second</option></select><button type="button" class="tool-text mode-btn" id="dotted" aria-pressed="false" title="Add half the written duration">Dotted</button></div>
           <div class="tool-group accidentals"><button class="icon" data-acc="b" aria-label="Set flat" title="Flat">♭</button><button class="icon" data-acc="" aria-label="Set natural pitch" title="Natural">♮</button><button class="icon" data-acc="#" aria-label="Set sharp" title="Sharp">♯</button></div>
           <div class="tool-group"><button id="add-note" class="tool-text" title="Insert a note after selection">+ Note</button><button id="add-bar" class="tool-text" aria-keyshortcuts="Space" title="Insert a measure (Space)">+ Bar</button><button id="add-line" class="tool-text" aria-keyshortcuts="Enter" title="Start a new staff line (Enter)">+ Line</button><button id="remove" class="icon" aria-label="Delete selected note or measure" title="Delete selected note or measure">⌫</button></div>
         </div>
@@ -53,9 +53,11 @@
             <button type="button" class="mode-btn" id="tie-tool" aria-pressed="false" title="Tie two consecutive notes of the same pitch">Tie</button>
             <button type="button" class="mode-btn" id="slur-tool" aria-pressed="false" title="Connect two notes with a phrase slur">Slur</button>
           </div>
+          <div class="entry-modes" role="group" aria-label="Performance markings"><button type="button" class="mode-btn" id="stack-notes" title="Edit simultaneous pitches on this note">Chord notes</button><button type="button" class="mode-btn" id="fermata-tool" title="Hold the selected note or rest">Fermata</button><button type="button" class="mode-btn" id="tempo-tool" title="Set the tempo from this note">Tempo</button><button type="button" class="mode-btn" id="tuplet-tool" title="Change the rhythm of consecutive notes">Tuplet</button></div>
           <div class="entry-modes voice-tools" role="group" aria-label="Voice bars">
             <button type="button" class="mode-btn" id="link-bars" aria-pressed="false" title="Link another bar to the start of this bar">Link bars</button>
             <button type="button" class="mode-btn" id="add-voice" title="Add an empty voice at the same barline">Add voice</button>
+            <label class="staff-clef-option">Clef <select id="staff-clef" aria-label="Selected staff clef" title="Clef from the selected bar onward"><option value="treble">Treble</option><option value="bass">Bass</option></select></label><label class="shared-staff-option"><input id="shared-staff" type="checkbox">Voices on one staff</label>
             <button type="button" class="mode-btn" id="unlink-bar" title="Move this voice bar to its own start after the shared bar" hidden>Unlink bar</button>
           </div>
           <button type="button" id="chord-at-selection" class="btn small" hidden>Chord at selection</button>
@@ -63,7 +65,7 @@
             <button type="button" id="open-line-end" class="mode-btn" aria-pressed="false" title="End the line after this bar and hide its closing barline">Open line end</button>
             <button type="button" id="continue-bar" class="mode-btn" disabled>Continue bar on next line</button>
           </div>
-          <button type="button" id="join-line" class="btn small" title="Remove the manual line break before this bar" hidden>Join previous line</button>
+          <div class="entry-modes" role="group" aria-label="Staff layout"><button type="button" id="join-line" class="mode-btn" title="Join this whole staff line to the preceding line" hidden>Join previous line</button><button type="button" id="bar-up" class="mode-btn" title="Move the selected bar and preceding bars on this line to the previous line" disabled>Move bar up</button><button type="button" id="bar-down" class="mode-btn" title="Move the selected bar and following bars on this line to the next line" disabled>Move bar down</button></div>
         </div>
         <div class="canvas-wrap">
           <p id="entry-hint" class="entry-hint" role="status">Drag a note up or down for pitch, or sideways to move it.</p>
@@ -78,7 +80,7 @@
           </div>
           <div class="canvas-foot"><span id="selection-label"></span><span id="save-status" role="status">Opening…</span></div>
         </div>
-        <div class="bottom-actions"><button id="score-settings" class="btn small">Key &amp; meter</button><button id="download" class="btn small">Export MusicXML <span aria-hidden="true">↓</span></button><button id="shortcuts" class="btn small" aria-label="Keyboard shortcuts" title="Edit keyboard shortcuts">Shortcuts</button></div>
+        <div class="bottom-actions"><button id="bar-settings" class="btn small">Bar settings</button><button id="score-settings" class="btn small">Key &amp; meter</button><button id="download" class="btn small">Export MusicXML <span aria-hidden="true">↓</span></button><button id="shortcuts" class="btn small" aria-label="Keyboard shortcuts" title="Edit keyboard shortcuts">Shortcuts</button></div>
       </main>
       <aside id="source-panel" class="sourcepanel" aria-label="Scan and raw score"></aside>
     </div>

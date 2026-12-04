@@ -13,7 +13,10 @@
 .training-form p { margin: 10px 0 18px; max-width: 52ch; }
 .training-form label { display: block; font-size: 12px; font-weight: 650; margin-bottom: 5px; }
 .run-controls { display: flex; align-items: stretch; gap: 8px; }
-#epochs { border: 1px solid #c4c6b8; border-radius: 5px; padding: 5px 8px; background: white; width: 70px; }
+#epochs, #seed { border: 1px solid #c4c6b8; border-radius: 5px; padding: 5px 8px; background: white; }
+#epochs { width: 70px; }
+#seed { width: 150px; }
+label[for="seed"] { margin-top: 12px; }
 .training-form .dependency { margin-bottom: 0; }
 .dependency code { display: inline-block; margin-top: 5px; }
 .training code { overflow-wrap: anywhere; font: 12px/1.5 "IBM Plex Mono", ui-monospace, monospace; }

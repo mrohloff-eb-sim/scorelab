@@ -5,7 +5,8 @@ const shortcutLabels = {
   rest: 'Toggle rest placement',
   chord: 'Toggle chord placement',
   longer: 'Longer duration',
-  shorter: 'Shorter duration'
+  shorter: 'Shorter duration',
+  dot: 'Toggle dotted duration'
 };
 
 // Only fixed labels enter this markup. Saved characters, including quotes and angle
@@ -26,7 +27,7 @@ const settings = `
     <summary>Staff keyboard controls</summary>
     <p>Click the staff to use these controls. Press <kbd>Esc</kbd> to return to Select.</p>
     <dl>
-      <dt>Duration</dt><dd>In Place notes or Place rests, the duration keys change what you enter next. In Select, they change the selected note or rest by one step.</dd>
+      <dt>Duration</dt><dd>In Place notes or Place rests, the duration keys change what you enter next. In Select, they change the selected note or rest by one step. The dot key adds or removes half the selected note’s value. The Dotted button sets the value for upcoming notes in placement mode.</dd>
       <dt>Pitch and rests</dt><dd><kbd>Shift</kbd> + <kbd>A–G</kbd> sets the pitch. Place rests arms the tool for your next click. <kbd>Shift</kbd> + <kbd>R</kbd> converts the selected note to a rest. Unassigned letters A–G also set the pitch.</dd>
       <dt>Bars and lines</dt><dd><kbd>Space</kbd> inserts a new bar. <kbd>Enter</kbd> starts a new staff line. In an unfinished open bar it continues the same bar on that line.</dd>
       <dt>Navigation</dt><dd>← and → select a note. ↑ and ↓ change its pitch. Hold <kbd>Alt</kbd> with ← or → to move a note, or with ↑ or ↓ to switch voices at the same barline.</dd>

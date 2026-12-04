@@ -1,5 +1,5 @@
 // The score clock counts sixteenths. Both melody and harmony use this same Web Audio origin.
-const TICK_SECONDS = 0.125;
+import {performanceClock} from './expression.js';
 const pitchOffsets = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
 
 function melodyMidi(pitch) {
@@ -27,10 +27,12 @@ function tone(context, destination, midi, when, seconds, peak, accompaniment) {
 
 export function schedulePerformance(context, performance, voicings, chordBus) {
   const origin = context.currentTime + .04;
-  for (const {pitch, start, ticks} of performance.melody) {
-    if (pitch !== 'R') {
-      tone(context, context.destination, melodyMidi(pitch), origin + start * TICK_SECONDS,
-        ticks * TICK_SECONDS, .16, false);
+  const secondsAt = performanceClock(performance);
+  for (const {pitch, pitches, start, ticks} of performance.melody) {
+    for (const sounding of pitches || [pitch]) {
+      if (sounding === 'R') continue;
+      tone(context, context.destination, melodyMidi(sounding), origin + secondsAt(start),
+        (secondsAt(start + ticks) - secondsAt(start)), .16, false);
     }
   }
   for (const {symbols, start, ticks} of performance.harmony) {
@@ -38,8 +40,8 @@ export function schedulePerformance(context, performance, voicings, chordBus) {
     const pitches = new Set(symbols.flatMap(symbol => voicings.get(symbol)));
     const level = .15 / pitches.size;
     for (const midi of pitches) {
-      tone(context, chordBus, midi, origin + start * TICK_SECONDS, ticks * TICK_SECONDS, level, true);
+      tone(context, chordBus, midi, origin + secondsAt(start), (secondsAt(start + ticks) - secondsAt(start)), level, true);
     }
   }
-  return origin + performance.duration * TICK_SECONDS;
+  return origin + secondsAt(performance.duration);
 }

@@ -2,9 +2,13 @@
 // IDs stay attached to their written music, including source crops and note endpoints.
 export function voiceGroups(score) {
   const groups = [];
+  let meter = {beats:score.beats ?? 4, beat_type:score.beat_type ?? 4};
   for (const bar of score.measures) {
     if (bar.startWith) groups.at(-1).bars.push(bar);
-    else groups.push({primary:bar, bars:[bar]});
+    else {
+      meter = bar.meter ?? meter;
+      groups.push({primary:bar, bars:[bar], meter, capacity:meter.beats * 16 / meter.beat_type});
+    }
   }
   return groups;
 }
@@ -34,9 +38,17 @@ function insertLinked(score, primary, bar, lane) {
   let i = score.measures.indexOf(primary) + 1;
   while (score.measures[i]?.startWith === primary.id && score.measures[i].voice < lane) i++;
   delete bar.newSystem;
+  delete bar.joinPrevious;
   // Linked staves share their layout. The editor checks merged cuts against all voices.
   if(bar.openEnd)primary.openEnd=true;
   if(bar.systemBreaks)primary.systemBreaks=[...new Set([...(primary.systemBreaks || []),...bar.systemBreaks])].sort((a,b)=>a-b);
+  if (bar.meter && primary !== score.measures[0]) primary.meter = bar.meter;
+  if (bar.repeatStart) primary.repeatStart = true;
+  if (bar.repeatEnd) primary.repeatEnd = true;
+  if (primary.repeatEnd) delete primary.openEnd;
+  delete bar.meter;
+  delete bar.repeatStart;
+  delete bar.repeatEnd;
   delete bar.openEnd;
   delete bar.systemBreaks;
   bar.startWith = primary.id;
@@ -60,12 +72,17 @@ export function linkVoice(score, movingBarId, targetBarId, lane) {
   if (bar === source.primary && source.bars.length > 1) throw Error('Unlink the other voices from this bar before moving it.');
   lane ??= target.primary === source.primary ? bar.voice : nextVoice(target);
   checkLane(target, lane, movingBarId);
+  if (bar.meter && (bar.meter.beats !== target.meter.beats || bar.meter.beat_type !== target.meter.beat_type)) {
+    throw Error('Bars sharing a start line need the same time signature.');
+  }
   const index = score.measures.indexOf(bar);
   const next = score.measures[index + 1];
   // The music remaining after a moved line-start keeps its explicit wrap.
-  if (bar.newSystem && next && !next.startWith) next.newSystem = true;
+  if (bar.newSystem && next && !next.startWith) {next.newSystem = true;delete next.joinPrevious;}
+  if (bar.meter && next && !next.startWith && !next.meter) next.meter = bar.meter;
   score.measures.splice(index, 1);
   delete score.measures[0].newSystem;
+  delete score.measures[0].joinPrevious;
   return insertLinked(score, target.primary, bar, lane);
 }
 
@@ -92,6 +109,10 @@ export function removeVoiceBar(score, barId) {
     // Retain the shared starting line so a lower voice and its ties stay in their original lane.
     bar.tokens = [];
     delete bar.chords;
+    delete bar.fermatas;
+    delete bar.tempos;
+    delete bar.tuplets;
+    delete bar.noteheads;
     if (score.measures.length === 1) delete bar.newSystem;
     return bar;
   }
@@ -99,7 +120,26 @@ export function removeVoiceBar(score, barId) {
   score.measures.splice(i, 1);
   if (bar !== group.primary) return group.primary;
   const following = score.measures[i];
-  if (bar.newSystem && following && i > 0) following.newSystem = true;
+  if (bar.meter && following && !following.meter) following.meter = bar.meter;
+  if (i === 0 && following?.meter) {
+    Object.assign(score, following.meter);
+    delete following.meter;
+  }
+  if (bar.newSystem && following && i > 0) {following.newSystem = true;delete following.joinPrevious;}
   delete score.measures[0].newSystem;
+  delete score.measures[0].joinPrevious;
   return following ?? score.measures.at(-1);
+}
+
+export const freshId = () => 'm-'+(globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
+
+export function insertSlot(score,after,tokens=[]) {
+  // Insert after every simultaneous voice. A continuation of a secondary voice
+  // keeps its lane and gets an empty primary staff at the same musical instant.
+  const group=groupForBar(score,after.id);
+  const position=score.measures.indexOf(group.bars.at(-1))+1;
+  const primary={id:freshId(),tokens:after.voice ? [] : tokens};
+  score.measures.splice(position,0,primary);
+  if(!after.voice)return primary;
+  return addVoice(score,primary.id,{id:freshId(),tokens},after.voice);
 }
