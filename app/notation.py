@@ -402,7 +402,7 @@ PLANNED_BREAKS = "scorelab.planned-system-breaks.v1"
 
 
 def export_xml(score) -> str:
-    """Write simultaneous voices as separate treble parts sharing numbered measures."""
+    """Write physical staves in the score's order, with one shared musical measure clock."""
     score = validate_score(score)
     groups = measure_groups(score["measures"])
     # Use integer XML durations for half ticks and retain four divisions for ordinary scores.
@@ -411,7 +411,11 @@ def export_xml(score) -> str:
                      or any(chord["at"] % 1 for chord in bar.get("chords", []))
                      for bar in score["measures"])
     units_per_tick = lcm(2 if half_ticks else 1, *(event_duration(bar, i).denominator for bar in score["measures"] for i in range(len(bar["tokens"]))))
-    voices = sorted({voice for group in groups for voice in group})
+    # A configured singer can have no bars yet. Print their staff and represent its
+    # missing bars as gaps, so importing the file preserves the original bar graph.
+    voices = sorted({voice for group in groups for voice in group}
+                    | {voice for staff in score.get("staffGroups", []) for voice in staff}
+                    | {int(voice) for voice in score.get("voiceNames", {})})
     multipart = len(voices) > 1
     root = ET.Element("score-partwise", {"version": "4.0"})
     _child(ET.SubElement(root, "work"), "work-title", score["title"])
@@ -805,7 +809,7 @@ def _read_part(part, voice):
 
 
 def import_xml(data: bytes) -> dict:
-    """Align the monophonic treble parts of a partwise score by musical measure."""
+    """Align logical voices by musical measure while retaining the printed staff plan."""
     root = split_staff_voices(_parse_xml(data))
     if root.tag != "score-partwise":
         raise ValueError("Only partwise MusicXML scores are supported.")

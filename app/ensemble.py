@@ -62,6 +62,21 @@ def physical_staves(voices, plan, shared):
     return [staff for staff in staves if staff] + [[v] for v in voices if v not in assigned]
 
 
+def prior_staff_order(previous, document):
+    """Keep prior voice order for comparing existing reviews, using the new staff membership."""
+    plan = document.get("staffGroups")
+    if plan == previous.get("staffGroups") and document.get("sharedStaff") == previous.get("sharedStaff"):
+        return document
+    voices = sorted({bar.get("voice", 1) for bar in document["measures"]})
+    old = physical_staves(voices, previous.get("staffGroups"), previous.get("sharedStaff"))
+    current = physical_staves(voices, plan, document.get("sharedStaff"))
+    rank = {voice: i for i, voice in enumerate(v for staff in old for v in staff)}
+    ordered = [sorted(staff, key=rank.__getitem__) for staff in current]
+    # Historical fingerprints included stem/seat order. Use the original order once
+    # to tell a reordered staff from one whose written notes or membership changed.
+    return document if ordered == current else {**document, "staffGroups": ordered}
+
+
 def normalize_lyrics(bar):
     marks = bar.get("lyrics", [])
     if not isinstance(marks, list):

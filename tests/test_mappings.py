@@ -47,6 +47,36 @@ class RegionMappingTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["mapping"]
 
+    def test_staff_order_is_per_score_and_keeps_source_reviews(self):
+        primary = self.doc["measures"][0]
+        # A silent companion has its own editable bar, independent of its position on paper.
+        self.doc["measures"].insert(1, {"id": "companion", "startWith": primary["id"], "voice": 19, "tokens": []})
+        self.doc.update(staffGroups=[[19, 1], [7]], voiceNames={"1": "Lead", "19": "Bass", "7": "Solo"})
+        first = self.client.put(self.url, json={"score": self.doc, "revision": 1})
+        self.assertEqual(first.status_code, 200, first.text)
+        edition = self.client.post(self.url + "/transpose", json={"steps": 1, "semitones": 2, "revision": 2}).json()
+        edition_url = "/api/scores/" + edition["id"]
+        legacy = self.client.post(self.url + "/verify", json={"revision": 2, "page_id": self.page["id"],
+                                  "box": self.box, "measure_ids": [primary["id"]], "consent": False})
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        snippet = self.create(self.body(self.part(0, 0, 4), revision_id=2, box=[1, 0, *self.box[2:]]))
+
+        self.doc["staffGroups"] = [[7], [1, 19]]
+        reordered = self.client.put(self.url, json={"score": self.doc, "revision": 2})
+        self.assertEqual(reordered.status_code, 200, reordered.text)
+        self.assertEqual(reordered.json()["anchors"], legacy.json()["anchors"])
+        self.assertTrue(all(m["verified"] and not m["stale"] for m in reordered.json()["mappings"]))
+        self.assertEqual([r["mapping_id"] for r in reviewed_rows(self.root)], [snippet["id"]])
+        self.assertEqual(self.client.get(edition_url).json()["score"]["staffGroups"], [[19, 1], [7]])
+        self.assertEqual(self.client.get(self.url).json()["score"]["staffGroups"], [[7], [1, 19]])
+
+        # Once the companion overlaps the crop, its old monophonic label must be withdrawn.
+        self.doc["measures"][1]["tokens"] = ["G4:q"]
+        updated = self.client.put(self.url, json={"score": self.doc, "revision": 3}).json()
+        mapped = next(m for m in updated["mappings"] if m["id"] == snippet["id"])
+        self.assertTrue(mapped["stale"])
+        self.assertEqual(reviewed_rows(self.root), [])
+
     def test_synchronizing_a_previously_sequential_phrase_withdraws_its_training_label(self):
         mapped = self.create(self.body(self.part(0, 0, 16), self.part(1, 0, 16)))
         # A crop reviewed as two consecutive measures must not train a fictitious melody

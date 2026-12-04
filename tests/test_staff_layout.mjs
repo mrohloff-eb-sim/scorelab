@@ -224,3 +224,72 @@ test('an opening C clef and subsequent inline C-clef change preserve sounding pi
   assert.equal(nodes(svg,'data-clef-change','tenor').length,1);
   assert.deepEqual(buildPerformance(score),before);
 });
+
+// A score's printed order has no bearing on the identity or timing of its bar groups.
+test('arbitrary ordered rows keep their clefs, labels, shared start lines and musical voices',t=>{
+  const {editor,svg}=editorFor(t),score=piece(bar('lead'),...['two','three','four','five'].map((id,i)=>
+    bar(id,{voice:i+2,startWith:'lead',tokens:['D4:w']})));
+  score.staffGroups=[[4,2],[1],[3,5]];
+  score.voiceNames={1:'Lead',2:'Alto',3:'Tenor',4:'First',5:'Bass'};
+  const performance=buildPerformance(score);
+  setStaffClef(score,'two','alto');
+  editor.render(score);
+  assert.deepEqual(editor.layout.map(m=>m.voice),[4,2,1,3,5]);
+  const [four,two,one,three,five]=editor.layout;
+  assert.equal(four.baseline,two.baseline);assert.equal(three.baseline,five.baseline);
+  assert(four.baseline<one.baseline && one.baseline<three.baseline);
+  const start=nodes(svg,'data-shared-start','lead')[0];
+  assert.equal(+start.attrs.y1,four.baseline-40);assert.equal(+start.attrs.y2,five.baseline);
+  assert.equal(nodes(svg,'data-clef','alto').length,1);assert.equal(two.clef,'alto');
+  assert.equal(nodes(svg,'data-voice-label','4')[0].attrs['aria-label'],'Select First (voice 4)');
+  assert.deepEqual(buildPerformance(score),performance);
+});
+
+test('three independent unisons, rests and chord underlays keep distinct selectable positions',t=>{
+  const {editor,svg}=editorFor(t,580);
+  const score=piece(...[1,2,3].map(voice=>bar('v'+voice,{
+    ...(voice===1 ? {} : {voice,startWith:'v1'}),
+    tokens:['E4:e','E4:e','R:q','D4:h'],
+    chords:[{at:0,symbol:'C'}],lyrics:[{index:0,text:'Text '+voice}],
+  })));
+  score.staffGroups=[[3,1,2]];
+  const before=buildPerformance(score);
+  editor.render(score,{measureId:'v2',index:-1});
+  editor.point=(x,y)=>({x,y});
+  for (const index of [0,1,2,3]) {
+    const notes=editor.layout.map(voice=>voice.entries[index]);
+    assert.equal(new Set(notes.map(note=>note.x+','+note.y)).size,3);
+    for (const [layer,note] of notes.entries()) {
+      const hit=editor.hitTest(note.x,note.y);
+      assert.equal(hit.measureId,editor.layout[layer].id);
+      assert.equal(hit.index,index);assert.equal(hit.at,note.at);
+    }
+  }
+  assert(editor.layout[2].entries[0].x+12<editor.layout[0].entries[1].x);
+  assert.deepEqual(editor.layout.map(m=>m.stemUp),[true,true,false]);
+  assert.equal(new Set(editor.layout.map(m=>m.lyricY)).size,3);
+  assert.equal(new Set(editor.layout.map(m=>m.chordY)).size,3);
+  assert.equal(nodes(svg,'data-note-index').length,12);
+  assert.deepEqual(buildPerformance(score),before);
+});
+
+test('sparse systems retain configured rows, clefs and stem directions without creating bars',t=>{
+  const {editor,svg}=editorFor(t,950);
+  const score=piece(bar('a'),bar('b',{voice:2,startWith:'a',clef:'bass'}),
+    bar('c',{newSystem:true}),bar('d',{newSystem:true}),bar('e',{voice:4,startWith:'d'}));
+  score.staffGroups=[[4,2],[1],[7]];
+  const before=structuredClone(score);
+  editor.render(score);
+  assert.deepEqual(editor.layout.map(m=>m.id),['b','a','c','e','d']);
+  assert.equal(editor.byId.get('b').stemUp,false);assert.equal(editor.byId.get('e').stemUp,true);
+  assert.equal(nodes(svg,'data-staff-voices','4 2').length,15);
+  assert.equal(nodes(svg,'data-staff-voices','7').length,15);
+  assert.equal(nodes(svg,'data-clef','bass').length,2);
+  assert.equal(nodes(svg,'data-silent-voice','4').length,1);
+  assert.equal(nodes(svg,'data-silent-voice','7').length,3);
+  assert(nodes(svg,'data-voice-label','7').every(label=>!label.attrs.role && label.attrs['aria-label'].includes('no bar')));
+  assert.deepEqual(score,before);
+  delete score.measures[3].newSystem;
+  editor.render(score);
+  assert.equal(nodes(svg,'data-clef-change','treble').length,1);
+});

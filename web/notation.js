@@ -241,12 +241,13 @@ function measureLayout(measure, fifths, clef) {
   return { id: measure.id, voice: measure.voice || 1, clef, entries, chords, expression:measure };
 }
 
-function groupColumns(group, score, ordinal, clefs, clefStates) {
+function groupColumns(group, score, ordinal, clefs, clefStates, clefChanges, staves) {
   const barTicks = group.capacity;
   // Accidentals and event indices belong to the whole musical bar. Only the ink
   // and its hit boxes are divided between the printed lines.
   const members = group.bars.map(bar => measureLayout(bar, score.fifths || 0, clefs.get(bar.id)));
   applySharedAccidentals(score,members);
+  placeSharedVoices(staves, members);
   const edges = [0, ...(group.primary.systemBreaks || []), barTicks];
   const cursors = members.map(() => ({ note: 0, chord: 0 }));
   return edges.slice(1).map((end, i) => {
@@ -267,13 +268,13 @@ function groupColumns(group, score, ordinal, clefs, clefStates) {
     const printedMeter = ordinal > 1 && start === 0 ? group.primary.meter : null;
     const repeatStart = !start && group.primary.repeatStart;
     const repeatEnd = end === barTicks && group.primary.repeatEnd;
-    const clefChange = ordinal>1 && start===0 && group.bars.some(bar=>bar.clef);
+    const clefChange = start===0 && clefChanges.size>0;
     const clefWidth = clefChange ? 32 : 0;
     const prefix = clefWidth + (printedMeter ? meterWidth(printedMeter) : 0) + (repeatStart ? 13 : 0);
     const layout = columnLayout(fragments, start, end);
     layout.width += prefix + (repeatEnd ? 10 : 0);
     for (const anchor of layout.anchors) anchor.center += prefix;
-    return { ...layout, id: group.primary.id, ordinal, start, end, printedMeter, repeatStart, repeatEnd, clefChange, clefWidth, clefs:clefStates,
+    return { ...layout, id: group.primary.id, ordinal, start, end, printedMeter, repeatStart, repeatEnd, clefChanges:start===0 ? clefChanges : new Set(), clefWidth, clefs:clefStates,
       meter:group.meter, beatTicks: 16 / group.meter.beat_type,
       joinPrevious: start===0 && Boolean(group.primary.joinPrevious),
       newSystem: start > 0 || Boolean(group.primary.newSystem), openEnd: end < barTicks || Boolean(group.primary.openEnd) };
@@ -313,14 +314,74 @@ function applySharedAccidentals(score, members) {
   }
 }
 
+// Staff order determines stems and rest lanes even when a voice is absent in this bar.
+function stemsUp(layer, count) {
+  return layer < Math.ceil(count / 2);
+}
+
+function restLane(layer, count) {
+  return (2 * layer - count + 1) * 10;
+}
+
+// Chord tones a second apart print on opposite sides of the stem.
+function chordHeads(heads, up) {
+  const sorted = [...heads].sort((a,b) => up ? a.step-b.step : b.step-a.step);
+  let displaced = false;
+  return sorted.map((head, i) => {
+    displaced = i > 0 && Math.abs(head.step-sorted[i-1].step) === 1 && !displaced;
+    return {head, dx:displaced ? (up ? 11 : -11) : 0};
+  });
+}
+
+function placeSharedVoices(staves, members) {
+  const byVoice = new Map(members.map(bar => [bar.voice, bar]));
+  for (const voices of staves) {
+    if (voices.length < 2) continue;
+    const onsets = new Map();
+    for (const [layer, voice] of voices.entries()) {
+      for (const entry of byVoice.get(voice)?.entries || []) {
+        if (!onsets.has(entry.at)) onsets.set(entry.at, []);
+        onsets.get(entry.at).push({entry, layer});
+      }
+    }
+    for (const simultaneous of onsets.values()) {
+      const printed = [];
+      // Reuse a horizontal position when pitches clear each other. Only touching
+      // heads move right, keeping their musical onsets unchanged for playback.
+      for (const {entry, layer} of simultaneous) {
+        const heads = chordHeads(entry.heads, stemsUp(layer, voices.length));
+        if (!heads.length) continue;
+        let shift = 0;
+        while (heads.some(({head, dx}) => printed.some(p =>
+          Math.abs(head.y-p.y) <= 5 && Math.abs(shift+dx-p.x) < 11))) shift += 11;
+        entry.shiftX = shift;
+        for (const {head, dx} of heads) printed.push({x:shift+dx, y:head.y});
+        entry.rightmostHead = shift + Math.max(...heads.map(h => h.dx));
+      }
+      // Rest glyphs need more vertical clearance than noteheads, including when
+      // several silent voices share a beat with the same sustained chord.
+      for (const {entry, layer} of simultaneous) {
+        if (entry.heads.length) continue;
+        let offset = restLane(layer, voices.length);
+        const direction = stemsUp(layer, voices.length) ? -1 : 1;
+        while (printed.some(p => Math.abs(p.y-entry.y-offset) < (p.rest ? 23 : 15))) offset += direction*10;
+        entry.restOffset = offset;
+        printed.push({x:0, y:entry.y+offset, rest:true});
+      }
+    }
+  }
+}
+
 function columnLayout(members, start, end) {
   const notesAt = new Map(), dottedAt = new Set(), chordWidthAt = new Map(), lyricWidthAt = new Map();
+  const rightmostAt = new Map();
   // One shared timeline accounts for the widest accidental or harmony in any voice.
   // Clicks, offbeat chords and noteheads all use the same positions on that timeline.
   for (const bar of members) {
     for (const note of bar.entries) {
       if (note.duration.endsWith(".")) dottedAt.add(note.at);
       notesAt.set(note.at, Boolean(notesAt.get(note.at) || note.showAccidental));
+      rightmostAt.set(note.at, Math.max(rightmostAt.get(note.at) || 0, note.rightmostHead || 0));
       if (note.lyric) lyricWidthAt.set(note.at, Math.max(lyricWidthAt.get(note.at) || 0, note.lyric.width));
     }
     for (const chord of bar.chords) {
@@ -340,9 +401,9 @@ function columnLayout(members, start, end) {
     if (chordWidthAt.has(at)) center = Math.max(center, lastChordRight + 6);
     if (lyricWidthAt.has(at)) center = Math.max(center, lastLyricRight + 15);
     if (at === start && notesAt.get(at)) center = Math.max(32, center);
-    if (notesAt.has(at)) lastNoteRight = center + (dottedAt.has(at) ? 15 : 10);
+    if (notesAt.has(at)) lastNoteRight = center + rightmostAt.get(at) + (dottedAt.has(at) ? 15 : 10);
     if (chordWidthAt.has(at)) lastChordRight = center + chordWidthAt.get(at);
-    if (lyricWidthAt.has(at)) lastLyricRight = center + lyricWidthAt.get(at);
+    if (lyricWidthAt.has(at)) lastLyricRight = center + (rightmostAt.get(at) || 0) + lyricWidthAt.get(at);
     anchors.push({ at, center });
   }
   const width = Math.max(108, center + 12, lastNoteRight + 10, lastChordRight + 5, lastLyricRight + 10);
@@ -396,16 +457,13 @@ function drawFlag(parent, x, y, up, count, color) {
   }
 }
 
-function positionEntries(bar, column, baseline, neighbors, layer, restOffset) {
-  return bar.entries.map(note=>{
-    let shift = note.step===null ? restOffset : 0;
-    const others=neighbors.flatMap(other=>other.entries.filter(entry=>Math.abs(entry.at-note.at)<1e-9).flatMap(entry=>entry.heads));
-    if (note.step===null) while (others.some(head=>Math.abs(head.y-(note.y+shift))<13)) shift+=layer===0 ? -10 : 10;
-    // At seconds and unisons, separate the lower layer's notehead without changing its beat.
-    const displace=layer>0 && note.heads.some(head=>others.some(other=>Math.abs(other.step-head.step)<=1));
-    return {...note,x:column.onsets.get(note.at)+(displace ? 11 : 0),y:note.y+baseline+shift,restOffset:shift,
-      heads:note.heads.map(head=>({...head,y:head.y+baseline}))};
-  });
+// Paint coordinates are local to a printed fragment. Symbol displacements
+// never enter the timing anchors shared by the other staves or the scanner.
+function positionEntries(bar, column, baseline) {
+  return bar.entries.map(note => ({...note,
+    x:column.onsets.get(note.at)+(note.shiftX || 0), y:note.y+baseline+(note.restOffset || 0),
+    heads:note.heads.map(head => ({...head, y:head.y+baseline})),
+  }));
 }
 
 function prepareBeams(measure) {
@@ -457,11 +515,9 @@ function drawNote(parent, entry, measure, selected, editingMode) {
   } else {
     const heads = entry.heads.length ? entry.heads : [entry];
     const up = entry.beam?.up ?? measure.stemUp ?? (heads.reduce((sum,head)=>sum+head.y,0)/heads.length > measure.baseline-20);
-    const sorted = [...heads].sort((a,b)=>up ? a.step-b.step : b.step-a.step);
-    let displaced = false;
-    for (const [i,head] of sorted.entries()) {
-      displaced = i>0 && Math.abs(head.step-sorted[i-1].step)===1 && !displaced;
-      const headX = x+(displaced ? (up ? 11 : -11) : 0);
+    for (const [i, {head, dx}] of chordHeads(heads,up).entries()) {
+      // Keep click geometry aligned with the drawn head, including stacked seconds.
+      const headX = head.x = x+dx;
       ledgerLines(group, headX, measure.baseline, head.step, INK, measure.clef);
       if (head.showAccidental) accidentalGlyph(group, head.accidental, x-21-(i%2)*10, head.y, color);
       drawHead(group, headX, head.y, duration, color);
@@ -638,9 +694,10 @@ function drawUnderlay(parent, measure) {
 
 function drawVoiceLabel(row, editor, score, voice, bar, start, x, y, available, active) {
   const name = voiceLabel(score, voice), font = '12px system-ui, sans-serif';
-  const label = shape(row, 'g', {'data-voice-label':voice,role:'button',tabindex:0,style:'cursor:pointer',
-    'aria-label':'Select '+name+' (voice '+voice+')','aria-pressed':active});
-  shape(label, 'title').textContent=name+' · Voice '+voice;
+  const target = bar ? {role:'button',tabindex:0,style:'cursor:pointer','aria-pressed':active} : {};
+  const accessibleName = bar ? 'Select '+name+' (voice '+voice+')' : name+' · no bar on this line';
+  const label = shape(row, 'g', {'data-voice-label':voice,'aria-label':accessibleName,...target});
+  shape(label, 'title').textContent=bar ? name+' · Voice '+voice : accessibleName;
   shape(label, 'rect', {x:x-available,y:y-12,width:available,height:17,fill:'transparent'});
   const text = shape(label, 'text', {x,y,'text-anchor':'end',fill:active ? ACCENT : '#556661',
     'font-family':'system-ui, sans-serif','font-size':12,'font-weight':active ? 650 : 500});
@@ -652,6 +709,7 @@ function drawVoiceLabel(row, editor, score, voice, bar, start, x, y, available, 
     visible = letters.join('')+'…';
   }
   text.textContent = visible;
+  if (!bar) return; // A reserved staff may have no editable bar on this line.
   const activate = event => {
     event.preventDefault();event.stopPropagation();
     editor.svg.focus({preventScroll:true});
@@ -817,12 +875,25 @@ export class StaffEditor {
     const margin = 12;
     const clefs=barClefs(score);
     const clefStates=new Map();
+    const allVoices=[...new Set([...(score.staffGroups?.flat() || []), ...score.measures.map(bar=>bar.voice || 1)])];
+    // Explicit score layouts keep silent staves in the same position across all systems.
+    const plannedStaves=physicalStaves(score,allVoices);
+    const fixedRows=Boolean(score.staffGroups?.length || score.sharedStaff);
     const columns = voiceGroups(score).flatMap((group, i) => {
-      for (const bar of group.bars) clefStates.set(bar.voice || 1,clefs.get(bar.id));
-      return groupColumns(group,score,i+1,clefs,new Map(clefStates));
+      // Per-voice clefs belong to the score. Track the physical row independently:
+      // a returning voice may switch the printed clef without an explicit mark.
+      const present=new Map(group.bars.map(bar=>[bar.voice || 1,bar]));
+      const changes=new Set();
+      for (const voices of plannedStaves) {
+        const first=voices[0], previous=clefStates.get(first) || score.clef || 'treble';
+        const voice=voices.find(voice=>present.has(voice));
+        const current=voice===undefined ? previous : clefs.get(present.get(voice).id);
+        if (i && previous!==current) changes.add(first);
+        clefStates.set(first,current);
+      }
+      return groupColumns(group,score,i+1,clefs,new Map(clefStates),changes,plannedStaves);
     });
     const hasSpans = Boolean(score.spans?.length);
-    const allVoices=[...new Set(score.measures.map(bar=>bar.voice || 1))];
     const activeVoice=score.measures.find(bar=>bar.id===selection.measureId)?.voice || 1;
     const showNames=allVoices.length>1 || Boolean(score.voiceNames?.[1]);
     const gutter=showNames ? Math.min(115,Math.max(...allVoices.map(voice=>textWidth(voiceLabel(score,voice),'12px system-ui, sans-serif')))+16) : 0;
@@ -854,18 +925,28 @@ export class StaffEditor {
       const lanes = new Map();
       rows.push(lanes);
       const actualVoices = [...new Set(system.flatMap(col => [...col.voices.keys()]))].sort((a,b) => a-b);
-      for (const staffVoices of physicalStaves(score, actualVoices)) {
+      for (const staffVoices of fixedRows ? plannedStaves : physicalStaves(score, actualVoices)) {
         const shared=staffVoices.length>1;
         const members=system.flatMap(col=>staffVoices.map(voice=>col.voices.get(voice)).filter(Boolean));
         const chordVoices=staffVoices.filter(voice => members.some(bar=>bar.voice===voice && bar.chords.length) ||
           (this.mode==='chord' && voice===(staffVoices.includes(activeVoice) ? activeVoice : staffVoices[0])));
         // Allocate ink and separate underlay rows for the voices actually printed on this staff.
-        let high=-55, low=18;
+        // Long staff lists need enough height for every named voice and shifted rest.
+        const labelRadius=showNames ? (staffVoices.length-1)*9 : 0;
+        let high=Math.min(-55,-30-labelRadius), low=Math.max(18,-10+labelRadius);
         for (const bar of members) {
           high=Math.min(high,bar.upper);low=Math.max(low,bar.lower);
-          if (shared) for (const head of bar.entries.flatMap(entry=>entry.heads)) {
-            if (bar.voice===staffVoices[0]) high=Math.min(high,head.y-34);
-            else low=Math.max(low,head.y+34);
+          if (shared) {
+            const up=stemsUp(staffVoices.indexOf(bar.voice),staffVoices.length);
+            for (const entry of bar.entries) {
+              if (entry.heads.length) for (const head of entry.heads) {
+                if (up) high=Math.min(high,head.y-34);
+                else low=Math.max(low,head.y+34);
+              } else {
+                const y=entry.y+(entry.restOffset || 0);
+                high=Math.min(high,y-23);low=Math.max(low,y+18);
+              }
+            }
           }
         }
         if (members.some(m=>m.expression?.tuplets?.length || m.expression?.fermatas?.length)) high-=24;
@@ -876,8 +957,7 @@ export class StaffEditor {
           const height=Math.max(0,...members.filter(m=>m.voice===voice).flatMap(m=>m.entries.map(e=>e.lyric?.lines.length || 0)));
           if (height) {lyricRows.set(voice,bottom+15);bottom+=16*height+3;}
         }
-        const initialVoice=staffVoices.find(v=>system[0].voices.has(v)) ?? staffVoices[0];
-        const clef=system[0].clefs.get(initialVoice) || score.clef || 'treble';
+        const clef=system[0].clefs.get(staffVoices[0]) || score.clef || 'treble';
         for (let n=0;n<5;n++) {
           const rule=line(row,margin+gutter,baseline-10*n,naturalWidth-margin,baseline-10*n,'#64716e',0.85);
           rule.setAttribute('data-staff-voices',staffVoices.join(' '));
@@ -889,7 +969,7 @@ export class StaffEditor {
             const column=system.find(col=>col.voices.has(voice) && [...col.voices.values()].some(bar=>bar.id===selection.measureId)) ||
               system.find(col=>col.voices.has(voice));
             const y=baseline-16+18*(layer-(staffVoices.length-1)/2);
-            drawVoiceLabel(row,this,score,voice,column.voices.get(voice),column.start,margin+gutter-8,y,gutter-8,voice===activeVoice);
+            drawVoiceLabel(row,this,score,voice,column?.voices.get(voice),column?.start,margin+gutter-8,y,gutter-8,voice===activeVoice);
           }
         }
         for (const col of system) {
@@ -897,12 +977,12 @@ export class StaffEditor {
           const last = col === columns.at(-1);
           for (const bar of bars) {
             const layer=staffVoices.indexOf(bar.voice);
-            const restOffset=shared ? (layer===0 ? -12 : layer*12) : 0;
+            const restOffset=restLane(layer,staffVoices.length);
             const chordRow=chordVoices.indexOf(bar.voice);
-            const measure = { ...bar, shared, stemUp:shared ? layer===0 : undefined, restOffset, ordinal: col.ordinal, columnId:col.id, x: col.x, right: col.right, top, bottom, baseline,
+            const measure = { ...bar, shared, stemUp:shared ? stemsUp(layer,staffVoices.length) : undefined, restOffset, ordinal: col.ordinal, columnId:col.id, x: col.x, right: col.right, top, bottom, baseline,
               anchors: col.anchors, start: col.start, end: col.end, openEnd: col.openEnd, meter:col.meter, beatTicks: col.beatTicks, rowIndex, chordLane:chordRow>=0, chordY:top+31+24*Math.max(0,chordRow),
               showOrdinal:bar===bars[0],lyricY:lyricRows.get(bar.voice),
-              entries:positionEntries(bar,col,baseline,bars.filter(other=>other!==bar),layer,restOffset) };
+              entries:positionEntries(bar,col,baseline) };
             this.drawMeasure(row, measure);
             lanes.get(bar.voice).measures.push(measure);
             if (!fragments.has(measure.id)) {
@@ -917,8 +997,8 @@ export class StaffEditor {
             const rest=shape(row,'rect',{x:(col.x+col.right)/2-6,y:baseline-30,width:12,height:4,fill:'#64716e','data-silent-voice':staffVoices[0]});
             shape(rest,'title').textContent=staffVoices.map(v=>voiceLabel(score,v)).join(' / ')+' silent in bar '+col.ordinal;
           }
-          if (col!==system[0] && col.clefChange && bars.some(bar=>bar.expression.clef)) {
-            const changed=bars[0].clef;
+          if (col!==system[0] && col.clefChanges.has(staffVoices[0])) {
+            const changed=col.clefs.get(staffVoices[0]);
             const mark=shape(row,'g',{'data-clef-change':changed,'data-clef-bar':col.id});
             drawClef(mark,col.x+(col.repeatStart ? 15 : 2),baseline,changed);
           }
@@ -1011,23 +1091,33 @@ export class StaffEditor {
     const candidates = this.layout.filter(m => (!targetBarId || m.id===targetBarId) && point.x >= m.x && point.x <= m.right && point.y >= m.top && point.y <= m.bottom);
     if (!candidates.length) return null;
     const activeVoice = this.score.measures.find(bar=>bar.id===this.selection.measureId)?.voice || 1;
-    const distance = measure => {
-      const slot = measure.entries.find(note=>Math.abs(note.x-point.x)<=13);
-      if (!slot) return Infinity;
-      const dy=Math.min(...(slot.heads.length ? slot.heads.map(head=>Math.abs(head.y-point.y)) : [Math.abs(slot.y-point.y)]));
-      return dy<=12 ? Math.hypot(slot.x-point.x,dy) : Infinity;
-    };
+    // Look up actual notehead positions. Chords and several unison voices may
+    // have heads offset from the same time-grid anchor.
+    function nearestSlot(measure) {
+      let slot, distance=Infinity;
+      for (const note of measure.entries) for (const head of note.heads.length ? note.heads : [note]) {
+        const dx=point.x-head.x, dy=point.y-head.y;
+        if (dx < -12 || dx > (note.duration.endsWith('.') ? 15 : 12)) continue;
+        const d=Math.hypot(dx,dy);
+        if (d<distance) {slot=note;distance=d;}
+      }
+      return {slot,distance};
+    }
     let measure = candidates.find(measure=>measure.voice===activeVoice) || candidates[0];
-    if (this.mode==='select') for (const candidate of candidates) if (distance(candidate)+1<distance(measure)) measure=candidate;
+    let nearest=nearestSlot(measure);
+    if (this.mode==='select') for (const candidate of candidates) {
+      const hit=nearestSlot(candidate);
+      if (hit.distance<=16 && hit.distance+1<nearest.distance) {measure=candidate;nearest=hit;}
+    }
     // In entry mode the vertical coordinate means pitch. A rest or note at
     // this X can be replaced even when the pointer lies far above its head.
-    const slot = measure.entries.find(note => point.x >= note.x - 12 && point.x <= note.x + (note.duration.endsWith(".") ? 15 : 12));
+    const {slot}=nearest;
     const ys = slot?.heads.length ? slot.heads.map(head=>head.y) : [slot?.y];
     const onEntry = slot && point.y >= (measure.shared ? Math.min(...ys)-12 : Math.min(...ys.map(y=>y-11),measure.baseline-42)) && point.y <= (measure.shared ? Math.max(...ys)+12 : Math.max(...ys.map(y=>y+12),measure.baseline+6));
     const next = measure.entries.find(note => note.x > point.x);
     const insertIndex = next ? next.index : measure.firstIndex + measure.entries.length;
     return { measureId: measure.id, fragment: measure, fragmentStart: measure.start, index: onEntry ? slot.index : -1,
-      hitIndex: slot?.index ?? -1, insertIndex, at: timeAt(measure, point.x),
+      hitIndex: slot?.index ?? -1, insertIndex, at: onEntry ? slot.at : timeAt(measure, point.x),
       pitch: this.pitchAt(point.y, measure, slot?.index ?? insertIndex) };
   }
 

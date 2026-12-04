@@ -125,14 +125,23 @@ def save(db, sid, revision, document):
     check_revision(row, revision)
     previous = json.loads(row["document"])
     if previous != document:
+        from .ensemble import prior_staff_order
+        comparison = prior_staff_order(previous, document)
         old_marks, new_marks = measure_marks(previous), measure_marks(document)
-        changed = {mid for mid in old_marks if old_marks[mid] != new_marks.get(mid)}
+        comparable_marks = new_marks if comparison is document else measure_marks(comparison)
+        changed = {mid for mid in old_marks if old_marks[mid] != comparable_marks.get(mid)}
+        if comparison is not document:
+            # A matching source anchor still belongs to the same written bar when
+            # its singers exchange positions. Refresh its saved fingerprint only.
+            db.executemany("UPDATE anchors SET notation=? WHERE score_id=? AND measure_id=? AND notation=?",
+                           [(new_marks[mid].signature, sid, mid, mark.signature) for mid, mark in old_marks.items()
+                            if mid not in changed and mark != new_marks[mid]])
         if changed:
             # One multi-bar crop may become stale when only one of its measures changes.
             withdraw_contributions(db, sid, changed)
         # Check each crop against the edited excerpt, including arcs that pass over it.
         from .mappings import invalidate_changed
-        invalidate_changed(db, sid, document)
+        invalidate_changed(db, sid, document, comparison)
         # Keep the exact original for imports, autosaves, scientific review, and editions.
         next_rev = revision + 1
         db.execute("INSERT INTO revisions VALUES (?,?,?)", (sid, next_rev, json.dumps(document)))

@@ -28,6 +28,39 @@ def quartet():
 
 
 class EnsembleTests(TestCase):
+    def test_custom_print_order_reserved_staves_and_sparse_voices(self):
+        high = 9007199254740991  # Largest voice ID that survives browser JSON exactly.
+        score = validate_score({
+            "title": "Arbitrary seating", "beats": 4, "beat_type": 4, "fifths": 0,
+            "staffGroups": [[71], [high, 4, 2], [1]], "voiceNames": {
+                "71": "Solo", str(high): "Clara", "4": "Ana", "2": "Léa", "1": "Lead", "89": "Organ"
+            },
+            "measures": [
+                {"id": "p1", "tokens": ["C5:q"]},
+                {"id": "alto-1", "voice": 2, "startWith": "p1", "tokens": ["E4:q"]},
+                {"id": "middle-1", "voice": 4, "startWith": "p1", "tokens": ["F4:q"]},
+                {"id": "upper-1", "voice": high, "startWith": "p1", "tokens": ["G4:q"]},
+                {"id": "p2", "tokens": ["A4:q"], "openEnd": True},
+                {"id": "alto-2", "voice": 2, "startWith": "p2", "tokens": ["F4:q"]},
+                {"id": "middle-2", "voice": 4, "startWith": "p2", "tokens": []},
+            ],
+            "spans": [{"kind": "slur", "start": {"measureId": "alto-1", "index": 0},
+                       "end": {"measureId": "alto-2", "index": 0}}]
+        })
+        xml = ET.fromstring(export_xml(score))
+        staves = xml.findall('part')
+        self.assertEqual([p.findtext('part-name') for p in xml.findall('part-list/score-part')],
+                         ["Solo", "Clara / Ana / Léa", "Lead", "Organ"])
+        self.assertEqual([n.findtext('voice') for n in staves[1][0].findall('note')], [str(high), '4', '2'])
+        self.assertEqual([n.findtext('stem') for n in staves[1][0].findall('note')], ['up', 'up', 'down'])
+        self.assertEqual(staves[1][1].findtext('note/stem'), 'down')
+        # Two reserved staves have no logical bars, and explicitly empty bars remain editable.
+        self.assertIsNone(staves[0].find('measure/note'))
+        self.assertEqual(import_xml(ET.tostring(xml)), score)
+        shifted = transpose(score, 1, 2)
+        self.assertEqual(import_xml(export_xml(shifted).encode()), shifted)
+        self.assertEqual(transpose(shifted, -1, -2), score)
+
     def test_quartet_interchange_alignment_source_anchors_and_transposition(self):
         score = validate_score(quartet())
         xml = export_xml(score)

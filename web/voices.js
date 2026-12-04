@@ -1,3 +1,5 @@
+import {barClefs, writeBarClefs} from './clef-state.js';
+
 // Each time slot starts with its primary bar. Linked bars follow it in voice order.
 // IDs stay attached to their written music, including source crops and note endpoints.
 export function voiceGroups(score) {
@@ -57,12 +59,35 @@ function insertLinked(score, primary, bar, lane) {
   return bar;
 }
 
+// A previously silent lane takes its printed staff's most recent clef. Preserve the
+// effective clefs of later bars, including the first historical entry of this voice.
+function inheritSharedClefs(score, through, added, staves) {
+  const desired = barClefs(score), staffByVoice = new Map(), previousClefs = new Map();
+  for (const staff of staves) for (const voice of staff) staffByVoice.set(voice, staff);
+  const newIds = new Set(added.map(bar => bar.id));
+  for (const bar of score.measures) {
+    const staff = staffByVoice.get(bar.voice || 1);
+    if (staff && !newIds.has(bar.id)) previousClefs.set(staff, desired.get(bar.id));
+    if (bar === through) break;
+  }
+  for (const bar of added) {
+    const inherited = previousClefs.get(staffByVoice.get(bar.voice || 1));
+    if (inherited) desired.set(bar.id, inherited);
+  }
+  writeBarClefs(score, desired);
+}
+
 export function addVoice(score, targetBarId, emptyBar, lane) {
   const group = groupForBar(score, targetBarId);
   if (!emptyBar?.id || score.measures.some(bar => bar.id === emptyBar.id)) throw Error('The new bar needs its own ID.');
   lane ??= nextVoice(group);
   checkLane(group, lane);
-  return insertLinked(score, group.primary, emptyBar, lane);
+  const bar = insertLinked(score, group.primary, emptyBar, lane);
+  // Filling a missing lane during a scan uses the same staff clef as a manual addition.
+  const staff = score.staffGroups?.find(voices => voices.includes(lane));
+  const shared = staff || (score.sharedStaff && [...new Set(score.measures.map(item => item.voice || 1))]);
+  if (!bar.clef && shared?.length > 1) inheritSharedClefs(score, group.bars.at(-1), [bar], [shared]);
+  return bar;
 }
 
 export function linkVoice(score, movingBarId, targetBarId, lane) {
@@ -147,5 +172,10 @@ export function insertSlot(score,after,tokens=[]) {
   const lanes = [...configured].filter(n=>n>1).sort((a,b)=>a-b);
   const voices = lanes.map(voice=>({id:freshId(), startWith:primary.id, voice, tokens:voice===after.voice ? tokens : []}));
   score.measures.splice(position+1,0,...voices);
+  // Older saved plans can reserve a shared voice that hasn't entered yet. Give new
+  // lanes the staff's last printed clef and preserve every existing bar's effective clef.
+  const active = new Set(group.bars.map(bar => bar.voice || 1));
+  const sparse = (score.staffGroups || []).filter(staff => staff.length > 1 && staff.some(v => !active.has(v)));
+  if (sparse.length) inheritSharedClefs(score, group.bars.at(-1), [primary, ...voices], sparse);
   return voices.find(bar=>bar.voice===after.voice) || primary;
 }

@@ -56,3 +56,10 @@ dialog input[type="checkbox"] { width: auto; margin: 0 .4em 0 0; vertical-align:
 .shortcut-help kbd { font: 600 .95em ui-monospace, monospace; }
 .shared-staff-option{display:inline-flex;align-items:center;gap:5px;padding:0 7px;font-size:12px;white-space:nowrap;cursor:pointer}.shared-staff-option input{margin:0;accent-color:var(--accent,#a93b22)}
 .staff-clef-option{display:inline-flex;align-items:center;gap:5px;padding:0 6px;font-size:12px}.staff-clef-option select{font:inherit;border:1px solid var(--line);border-radius:3px;background:var(--paper);padding:4px}
+
+/* Each time-order control can wrap onto its own row on a narrow editor. */
+.bar-move-tools {align-items:center;flex-wrap:wrap;max-width:100%}
+.bar-move-tools label:not([hidden]) {display:inline-flex;align-items:center;gap:5px;padding:2px 6px;font-size:12px}
+.bar-move-tools select,.bar-move-tools input {color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:3px;font:inherit}
+#bar-move-count {width:4.5em}
+#bar-move-preview:not([hidden]) {flex-basis:100%;padding:2px 6px;color:var(--muted);font-size:12px}

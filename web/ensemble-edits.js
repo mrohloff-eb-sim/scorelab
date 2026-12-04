@@ -1,36 +1,13 @@
+import {applyStaffLayout, staffLayoutDraft} from './layout-plan.js';
 import {barClefs} from './clefs.js';
-import {addVoice, freshId, groupForBar, insertSlot, linkVoice, unlinkVoice, voiceGroups} from './voices.js';
+import {addVoice, freshId, groupForBar, insertSlot, linkVoice, unlinkVoice} from './voices.js';
 
-// Keep event identities when arranging an existing score. Missing parts begin as editable empty bars.
-export function arrangeFourVoices(score) {
-  const groups = voiceGroups(score), clefs = barClefs(score);
-  const extra = new Set(), previous = new Map();
-  let sharedClef = score.clef || 'treble';
-  const measures = [];
-  for (const [index, group] of groups.entries()) {
-    const lanes = new Map(group.bars.map(bar => [bar.voice || 1, bar]));
-    const upper = lanes.get(3), lower = lanes.get(4);
-    if (upper && lower && clefs.get(upper.id) !== clefs.get(lower.id)) {
-      throw Error('Bar '+(index+1)+' has different clefs in voices 3 and 4. Set them to the same clef before sharing their staff.');
-    }
-    sharedClef = (upper && clefs.get(upper.id)) || (lower && clefs.get(lower.id)) || sharedClef;
-    for (const voice of [2, 3, 4]) {
-      if (!lanes.has(voice)) lanes.set(voice, {id:freshId(), startWith:group.primary.id, voice, tokens:[]});
-      if (voice >= 3) {
-        const bar = lanes.get(voice);
-        if (sharedClef !== (previous.get(voice) || score.clef || 'treble')) bar.clef = sharedClef;
-        else delete bar.clef;
-        previous.set(voice, sharedClef);
-      }
-    }
-    for (const [voice,bar] of [...lanes].sort(([a],[b]) => a-b)) {
-      if (voice > 4) extra.add(voice);
-      measures.push(bar);
-    }
-  }
-  score.measures = measures;
-  score.staffGroups = [[1], [2], [3,4], ...[...extra].sort((a,b)=>a-b).map(n=>[n])];
-  delete score.sharedStaff;
+// The quartet is a starting point for the same editable staff layout as a custom score.
+export function arrangeFourVoices(score, protectedIds = new Set()) {
+  const draft = staffLayoutDraft(score);
+  const extras = draft.groups.map(staff => staff.filter(voice => voice > 4)).filter(staff => staff.length);
+  draft.groups = [[1], [2], [3, 4], ...extras];
+  applyStaffLayout(score, draft, protectedIds);
 }
 
 // Empty bars inserted for the preset can make room for an existing voice. Source-linked

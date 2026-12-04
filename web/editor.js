@@ -1,6 +1,9 @@
 import { createScoreLibrary } from './library.js';
 import {alignVoiceBar, arrangeFourVoices, emptyLane, movableLane, separateVoiceBar} from './ensemble-edits.js';
 import {voiceLabel} from './staff-groups.js';
+import {applyStaffLayout, staffLayoutDraft} from './layout-plan.js';
+import {openStaffLayout, staffLayoutChoice} from './staff-layout-dialog.js';
+import {moveBar, moveVoiceBar} from './bar-order.js';
 import {changeStaffLines, layoutSelection} from './layout-edits.js';
 import {barClefs, setStaffClef} from './clefs.js';
 import {notePitches, setNotePitches} from './polyphony.js';
@@ -213,17 +216,11 @@ function paint() {
   $('continue-bar').title=continuation.hint;
   $('continue-bar').disabled=continuation.tick===undefined;
   $('unlink-bar').hidden=!bar.startWith;
-  const plan=score.staffGroups;
-  const preset=plan?.length>=3 && JSON.stringify(plan.slice(0,3))==='[[1],[2],[3,4]]' && plan.slice(3).every(row=>row.length===1);
-  const layout=$('staff-layout');
-  layout.querySelector('[value="custom"]')?.remove();
-  const layoutName=preset ? 'four' : !plan ? (score.sharedStaff?'together':'separate') :
-    plan.every(row=>row.length===1) ? 'separate' : plan.length===1 ? 'together' : 'custom';
-  if(layoutName==='custom')layout.add(new Option('Saved staff grouping','custom'));
-  layout.value=layoutName;
+  $('staff-layout').value=staffLayoutChoice(score);
   const selector=$('active-voice');
   selector.replaceChildren(...group.bars.map(b=>new Option(voiceChoice(score,b.voice || 1),b.id)));
   selector.value=bar.id;
+  refreshBarMoves(groupIndex,groups.length,bar);
   $('combine-bars').disabled=groupIndex+1>=groups.length;
   $('lyric-tool').disabled=selected.index<0 || bar.tokens[selected.index]?.startsWith('R:');
   $('paper-artist').textContent=score.artist || '';
@@ -304,6 +301,9 @@ function applyDetail(next,{newSession=false}={}) {
   detail=next;
   if(newSession||switchScore) {
     stopPlayback();undoStack=[];redoStack=[];dirty=false;conflicted=false;
+    // Open every score with the ordinary whole-bar move, regardless of the previous score's scope.
+    $('bar-move-scope').value='all';
+    $('bar-move-count').value='1';
     mode='select';spanStart=null;linkAnchor=null;staff.setMode('select');
     selected={measureId:next.score.measures[0].id,index:-1};
     localStorage.setItem('scorelab.selected',next.id);
@@ -747,6 +747,38 @@ function refreshLayoutControls() {
   $('bar-up').disabled=!location || location.row===0;
   $('bar-down').disabled=!location || (location.column===0 && location.row===location.rows.length-1);
 }
+function refreshBarMoves(groupIndex,total,bar) {
+  // The range starts at the selected bar. Show its exact extent before moving anything.
+  const voiceOnly=$('bar-move-scope').value==='voice';
+  const field=$('bar-move-count'), preview=$('bar-move-preview');
+  const remaining=total-groupIndex;
+  field.max=String(remaining);
+  $('bar-move-count-label').hidden=!voiceOnly;
+  preview.hidden=!voiceOnly;
+  const count=voiceOnly?field.valueAsNumber:1;
+  const valid=Number.isInteger(count) && count>=1 && count<=remaining;
+  $('bar-left').disabled=!valid || groupIndex===0;
+  $('bar-right').disabled=!valid || groupIndex+count>=total;
+  if (!voiceOnly) return;
+  const label=voiceChoice(detail.score,bar.voice || 1);
+  const from=groupIndex+1, to=groupIndex+count;
+  preview.textContent=valid
+    ? label+' · '+(count===1?'bar '+from:'bars '+from+'–'+to)+'. The neighboring bar swaps to the other end.'
+    : 'Choose between 1 and '+remaining+(remaining===1?' bar.':' bars.');
+}
+
+function changeBarOrder(direction) {
+  // Written bars keep their IDs, so note selection and source snippets follow the music.
+  const voiceOnly=$('bar-move-scope').value==='voice';
+  const count=$('bar-move-count').valueAsNumber;
+  const changed=edit(score=>voiceOnly
+    ? moveVoiceBar(score,selected.measureId,direction,count)
+    : moveBar(score,selected.measureId,direction));
+  if (changed) {
+    $('staff').focus({preventScroll:true});
+    revealSelectedMeasure();
+  }
+}
 function changeLineLayout(action) {
   if (!detail) return;
   const layout=staff.layout;
@@ -948,8 +980,11 @@ function setZoom(value) {
   $('zoom-in').disabled=zoom===180;$('zoom-out').disabled=zoom===60;
 }
 async function createScore() {
-  const values=await modal('Create score','<label for="new-title">Title</label><input id="new-title" name="title" value="Untitled score" required maxlength="160" autofocus><label for="template">Starting point</label><select id="template" name="template"><option value="empty">Blank treble staff</option><option value="four">Four linked voices · three staves (1 / 2 / 3+4)</option><option value="example">Example melody</option></select>','Create score');
-  if(values)await locked(async()=>applyDetail(await request('/api/scores','POST',{title:String(values.get('title')).trim()||'Untitled score',example:values.get('template')==='example',four_voice:values.get('template')==='four',folder_id:scoreLibrary.destination()}),{newSession:true}));
+  const values=await modal('Create score','<label for="new-title">Title</label><input id="new-title" name="title" value="Untitled score" required maxlength="160" autofocus><label for="template">Starting point</label><select id="template" name="template"><option value="empty">Blank treble staff</option><option value="custom">Custom staff layout…</option><option value="four">Four linked voices · three staves (1 / 2 / 3+4)</option><option value="example">Example melody</option></select>','Create score');
+  if(!values)return;
+  const template=values.get('template');
+  await locked(async()=>applyDetail(await request('/api/scores','POST',{title:String(values.get('title')).trim()||'Untitled score',example:template==='example',four_voice:template==='four',folder_id:scoreLibrary.destination()}),{newSession:true}));
+  if(template==='custom')await editCustomLayout();
 }
 async function transpose() {
   const intervals=[['Minor second',1,1],['Major second',1,2],['Minor third',2,3],['Major third',2,4],['Perfect fourth',3,5],['Perfect fifth',4,7],['Minor sixth',5,8],['Major sixth',5,9],['Minor seventh',6,10],['Major seventh',6,11],['Octave',7,12]];
@@ -1055,17 +1090,34 @@ async function editChordNotes() {
 }
 $('stack-notes').onclick=()=>guard(editChordNotes);
 $('staff-clef').onchange=()=>edit(score=>setStaffClef(score,selected.measureId,$('staff-clef').value));
+async function editCustomLayout() {
+  if(!detail || lock || conflicted)return;
+  const id=detail.id;
+  const draft=await openStaffLayout(modal,detail.score,mappedBarIds());
+  if(draft && detail?.id===id)edit(score=>applyStaffLayout(score,draft,mappedBarIds()));
+}
+
+$('edit-staff-layout').onclick=()=>guard(editCustomLayout);
 $('staff-layout').onchange=()=>{
   const plan=$('staff-layout').value;
+  if(plan==='custom') {
+    // Cancel should leave the menu displaying the score's saved arrangement.
+    $('staff-layout').value=staffLayoutChoice(detail.score);
+    guard(editCustomLayout);
+    return;
+  }
   edit(score=>{
-    if(plan==='four'){arrangeFourVoices(score);return;}
-    if(score.staffGroups){
-      // A display change keeps every configured part available when the next bar is added.
-      const lanes=[...new Set([...score.staffGroups.flat(),...score.measures.map(b=>b.voice || 1)])].sort((a,b)=>a-b);
-      score.staffGroups=plan==='together' ? [lanes] : lanes.map(lane=>[lane]);
-      delete score.sharedStaff;
-    } else if(plan==='together')score.sharedStaff=true;
-    else delete score.sharedStaff;
+    if(plan==='four'){arrangeFourVoices(score,mappedBarIds());return;}
+    const draft=staffLayoutDraft(score);
+    const lanes=draft.groups.flat().sort((a,b)=>a-b);
+    draft.groups=plan==='together' ? [lanes] : lanes.map(lane=>[lane]);
+    const legacy=!score.staffGroups;
+    applyStaffLayout(score,draft,mappedBarIds());
+    // The automatic, all-on-one-staff mode also shares voices added later.
+    if(legacy){
+      delete score.staffGroups;
+      if(plan==='together')score.sharedStaff=true;
+    }
   });
 };
 $('active-voice').onchange=()=>{switchVoice($('active-voice').value);$('staff').focus({preventScroll:true});};
@@ -1236,6 +1288,16 @@ function stepDuration(longer) {
 }
 $('add-note').onclick=()=>insertToken(inKey('C',barClefs(detail.score).get(selected.measureId)==='bass'?3:4));$('add-bar').onclick=addBar;$('remove').onclick=removeEvent;
 $('add-line').onclick=addLine;$('join-line').onclick=joinLine;
+// Updating the move scope or range is a preview and creates no score revision.
+function refreshMovePreview() {
+  if (!detail) return;
+  const groups=voiceGroups(detail.score), bar=currentBar();
+  refreshBarMoves(groups.findIndex(g=>g.primary.id===(bar.startWith||bar.id)),groups.length,bar);
+}
+$('bar-move-scope').onchange=refreshMovePreview;
+$('bar-move-count').oninput=refreshMovePreview;
+$('bar-left').onclick=()=>changeBarOrder(-1);
+$('bar-right').onclick=()=>changeBarOrder(1);
 $('bar-up').onclick=()=>changeLineLayout('up');$('bar-down').onclick=()=>changeLineLayout('down');
 $('open-line-end').onclick=toggleOpenEnd;$('continue-bar').onclick=changeContinuation;
 $('add-voice').onclick=createVoice;

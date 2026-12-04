@@ -44,7 +44,8 @@
             <button id="play" class="btn primary"><span class="play-icon" aria-hidden="true"></span><span>Play</span></button></div>
         </div>
         <div class="ensemble-controls" aria-label="Score and voice setup">
-          <label>Staff layout <select id="staff-layout"><option value="separate">Separate staves</option><option value="together">All voices on one staff</option><option value="four">Four voices · 1 / 2 / 3+4</option></select></label>
+          <label>Staff layout <select id="staff-layout"><option value="separate">Separate staves</option><option value="together">All voices on one staff</option><option value="four">Four voices · 1 / 2 / 3+4</option><option value="custom">Custom layout…</option></select></label>
+          <button type="button" class="btn small" id="edit-staff-layout" aria-haspopup="dialog">Edit layout…</button>
           <label>Editing voice <select id="active-voice"></select></label>
           <button type="button" class="btn small" id="score-details">Artist &amp; voice names</button>
         </div>
@@ -78,6 +79,14 @@
             <button type="button" id="continue-bar" class="mode-btn" disabled>Continue bar on next line</button>
           </div>
           <div class="entry-modes" role="group" aria-label="Staff layout"><button type="button" id="combine-bars" class="mode-btn" title="Append the next partial bar to this one">Combine consecutive bars…</button><button type="button" id="join-line" class="mode-btn" title="Join this whole staff line to the preceding line" hidden>Join previous line</button><button type="button" id="bar-up" class="mode-btn" title="Move the selected bar and preceding bars on this line to the previous line" disabled>Move bar up</button><button type="button" id="bar-down" class="mode-btn" title="Move the selected bar and following bars on this line to the next line" disabled>Move bar down</button></div>
+          <!-- A voice range rotates past its neighbor without erasing any of the scanned music. -->
+          <div class="entry-modes bar-move-tools" role="group" aria-label="Move bars in time">
+            <label>Move <select id="bar-move-scope"><option value="all">All linked voices</option><option value="voice">Selected voice only</option></select></label>
+            <label id="bar-move-count-label" hidden>Bars to move <input type="number" id="bar-move-count" min="1" step="1" value="1" aria-describedby="bar-move-preview"></label>
+            <button type="button" id="bar-left" class="mode-btn" title="Move one position earlier" disabled>Move bar left</button>
+            <button type="button" id="bar-right" class="mode-btn" title="Move one position later" disabled>Move bar right</button>
+            <span id="bar-move-preview" role="status" hidden></span>
+          </div>
         </div>
         <div class="canvas-wrap">
           <p id="entry-hint" class="entry-hint" role="status">Drag a note up or down for pitch, or sideways to move it.</p>

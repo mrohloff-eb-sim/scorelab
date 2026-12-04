@@ -175,11 +175,23 @@ def _detach_legacy(db, row):
                     for mid in json.loads(row["legacy_key"])])
 
 
-def invalidate_changed(db, sid, document):
+def invalidate_changed(db, sid, document, comparison=None):
+    comparison = document if comparison is None else comparison
     for row in db.execute("SELECT * FROM region_mappings WHERE score_id=? AND stale=0", (sid,)):
         try:
-            desc = describe_ranges(document, json.loads(row["ranges"]))
-            if desc["signature"] == row["signature"]:
+            ranges = json.loads(row["ranges"])
+            desc = describe_ranges(document, ranges)
+            # A previously silent neighbour may now occupy the same staff crop.
+            # Such a crop can no longer train the single-voice reader.
+            remains_usable = not row["eligible"] or desc["training_eligible"]
+            if remains_usable and desc["signature"] == row["signature"]:
+                continue
+            if (remains_usable and comparison is not document
+                    and describe_ranges(comparison, ranges)["signature"] == row["signature"]):
+                # The source pixels and musical labels still match. Leave the
+                # original reviewed training snapshot and its consent intact.
+                db.execute("UPDATE region_mappings SET signature=? WHERE score_id=? AND id=?",
+                           (desc["signature"], sid, row["id"]))
                 continue
         except ValueError:
             # A deleted measure or a moved note boundary leaves an editable mapping for repair.

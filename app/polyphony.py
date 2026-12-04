@@ -332,6 +332,14 @@ def _merge_measures(parts, voices, pid):
                     continue
                 if item.tag == 'forward':
                     ET.SubElement(item, 'voice').text = str(voice)
+                if item.tag == 'note' and item.find('pitch') is not None and item.findtext('type') != 'whole':
+                    # The editor and external engravers use the same upper/lower
+                    # voice order, including measures where a companion is silent.
+                    stem = ET.Element('stem')
+                    stem.text = 'up' if pos < (len(voices) + 1) // 2 else 'down'
+                    before = next((j for j, child in enumerate(item)
+                                   if child.tag in ('staff', 'beam', 'notations', 'lyric')), len(item))
+                    item.insert(before, stem)
                 if item.tag == 'harmony':
                     item.set('id', f'scorelab-harmony-v{voice}-{index + 1}-{i}')
                 if item.tag == 'direction':

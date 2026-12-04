@@ -37,9 +37,13 @@ If the list misses your installation, use `python -m app.workspace list --root "
 
 Back up the **whole data directory** with the server stopped. It includes the score database, source pages, feedback and locally trained models. Fresh installations use a per-user data location. Run `python -m app.workspace show` to see which workspace the current launch settings select. Examples below that use `data/` refer to that workspace.
 
-## Set up a quartet and organize the library
+## Set the staff layout for a score
 
 In **Library**, choose **+**, then **Four linked voices · three staves (1 / 2 / 3+4)**. To use the arrangement in an existing score, select it under **Staff layout**. Choose **Artist & voice names** to enter credits and part names. Select the lower staff’s voice in **Editing voice** before writing there. Use **Lyric** on a selected note to place a syllable underneath it.
+
+For a custom arrangement, click **Edit layout…** above the score. Each row represents a voice and its **Staff** selector chooses where it is printed. For example, to keep voices 1 and 2 separate and put 3 and 4 together, leave 1 and 2 on their own staves and select voice 3’s staff for voice 4. Click **Apply layout**. The parts retain their names, notes and independent rhythms. Select the one you want under **Editing voice** before entering notes or scanning into a shared staff.
+
+The same dialog lets you add a voice, give it a name, move it onto a new staff, or reorder the staves. You can group more than two voices and put any staff first. Each score saves its own arrangement. To set one up for a new score, choose **Custom staff layout…** as the starting point. **Cancel** discards the layout draft. If two existing voices have different clefs in the same bar, the editor identifies that bar and those voices. Select the affected staff and bar on the score and use **Clef** to set a common clef before grouping them.
 
 To hear the finished arrangement, import `examples/four-voices.musicxml` into a new score and press **Play**. It contains four named parts, lyrics, chord changes and a final fermata.
 
@@ -73,6 +77,14 @@ The melody preview uses the target bar’s current clef and time signature. If t
 Select a saved region to highlight its notes, or select a note to find its source regions. **Save as draft** keeps unfinished work. Editing the mapped notes or their intersecting markings flags the region for review and withdraws its contribution. You can redraw the box, change the ranges, or remove just that mapping. On upgrade, earlier whole-bar links are imported. When the old data has no explicit crop identity, consecutive bars with identical page coordinates are grouped.
 
 **Delete** beside a library entry asks you to confirm the score title. It removes the score, revisions and source pages, and withdraws the score’s examples from future dataset snapshots. Other editions keep their notation. Existing training snapshots, cached crop files and fitted models are retained.
+
+## Move bars left or right
+
+Click the first bar you want to move and choose a scope in **Move**. With **All linked voices**, **Move bar left** or **Move bar right** exchanges the selected bar with its neighbor across the whole ensemble. Notes, printed fragments of the same bar and voice links travel together. The new order is used for playback and export. If an older score shows a split bar as two separately numbered bars, use **Combine consecutive bars…** to make its fragments move together.
+
+For a scan that is offset in only one part, select it under **Editing voice** and choose **Selected voice only**. Set **Bars to move** to the length of the passage. For example, if voice 3’s bars 5–8 belong in bars 4–7, select voice 3 in bar 5, enter **4**, and click **Move bar left**. Its old bar 4 ends up in bar 8. This preserves any music there and keeps the other voices in their original bars. Click again to shift another position. Each click can be undone.
+
+Individual source ranges follow their written bars. A region whose mapped music changes order or no longer forms a trainable sequence can require review. The editor flags moves that would break a tie or slur, cross a saved mid-bar line break, or exceed the destination meter.
 
 ## Entering and moving notation
 

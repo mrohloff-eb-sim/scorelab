@@ -32,3 +32,29 @@
 #link-preview {margin:0;color:var(--muted);font-size:12px}
 #link-anchor {font-size:13px}
 .paper-artist {text-align:center;margin:0 0 12px;color:var(--muted);font-size:14px}
+
+/* Each card is one printed staff. Rows retain the stable voice number when moved. */
+#dialog:has(#layout-staves) {width:min(640px,95vw);max-width:95vw}
+#dialog .layout-help {margin:0 0 16px}
+#layout-staves {display:grid;gap:12px}
+.layout-card {min-width:0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.layout-card-head,.layout-buttons {display:flex;align-items:center;gap:5px}
+.layout-card-head {justify-content:space-between;margin-bottom:8px}
+.layout-card-head h3 {margin:0;font:600 16px/1.2 Georgia,serif}
+.layout-voice-row {
+  display:grid;grid-template-columns:minmax(90px,1.3fr) minmax(100px,1fr) auto;
+  gap:10px;align-items:end;margin-bottom:9px;
+}
+.layout-voice-row label {min-width:0;margin:0;font-size:12px}
+.layout-voice-row input,.layout-voice-row select {display:block;margin-top:3px;font-weight:400}
+.layout-voice-row .layout-buttons {padding-bottom:2px}
+#layout-add-staff {margin-top:12px}
+#layout-error:empty {display:none}
+#dialog:has(#layout-staves) #dialog-actions {
+  position:sticky;bottom:-22px;margin-inline:-22px;padding:12px 22px;
+  border-top:1px solid var(--line);background:var(--paper);
+}
+@media (max-width:540px) {
+  .layout-voice-row {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+  .layout-voice-row .layout-buttons {grid-column:1/-1}
+}
