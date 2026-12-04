@@ -60,6 +60,45 @@ class CombineBarsTests(unittest.TestCase):
             self.assertFalse(link["consent"])
             self.assertEqual(client.post(url + "/combine-bars", json={**body, "preview": False}).status_code, 409)
 
+    def test_overlapping_voice_region_retains_its_independent_note_and_mark_ranges(self):
+        from app.mark_reviews import export_reviews
+        from research.feedback import reviewed_rows
+
+        with TemporaryDirectory() as tmp, patch.object(main, "DATA", Path(tmp)), TestClient(main.app) as client:
+            score = client.post("/api/scores", json={}).json()
+            url = "/api/scores/" + score["id"]
+            doc = example()
+            doc["staffGroups"] = [[1, 3]]
+            self.assertEqual(client.put(url, json={"score": doc, "revision": 1}).status_code, 200)
+            image = Path(__file__).resolve().parents[1] / "examples" / "staff.png"
+            page = client.post(url + "/pages", files={"files": ("scan.png", image.read_bytes(), "image/png")}).json()["pages"][0]
+            box = [0, 0, page["width"], page["height"]]
+            # Both voices occur in both fragments, with different note durations.
+            ranges = [{"measure_id": mid, "start": 0, "end": end}
+                      for mid, end in [("a", 8), ("low", 4), ("b", 8), ("lowb", 4)]]
+            labels = [{"kind": "fermata", "value": "fermata", "box": [.1, .1, .2, .2]}]
+            review = {"revision_id": 2, "page_id": page["id"], "box": box, "ranges": ranges,
+                      "verified": True, "consent": True, "mark_labels": labels}
+            created = client.post(url + "/mappings", json=review)
+            self.assertEqual(created.status_code, 201, created.text)
+            self.assertEqual(export_reviews(tmp, Path(tmp)/"before")[1], 1)
+            combined = client.post(url + "/combine-bars", json={"revision": 2, "first_id": "a", "preview": False})
+            self.assertEqual(combined.status_code, 200, combined.text)
+            link = combined.json()["mappings"][0]
+            self.assertEqual(link["id"], created.json()["mapping"]["id"])
+            self.assertEqual(link["box"], box)
+            self.assertEqual(link["mark_labels"], labels)
+            self.assertEqual(sorted((r["measure_id"], r["start"], r["end"]) for r in link["ranges"]),
+                             [("a", 0, 8), ("a", 8, 16), ("low", 0, 4), ("low", 8, 12)])
+            self.assertTrue(link["stale"])
+            self.assertEqual(export_reviews(tmp, Path(tmp)/"withdrawn")[1], 0)
+            # Reverification can now address two intervals of each voice at its own offsets.
+            res = client.put(url + "/mappings/" + link["id"], json={
+                **review, "revision_id": 3, "ranges": link["ranges"], "version": link["version"]})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(export_reviews(tmp, Path(tmp)/"reviewed")[1], 1)
+            self.assertEqual(reviewed_rows(Path(tmp)), [])
+
     def test_reject_internal_repeat_and_overfilled_pair(self):
         original = example()
         original["measures"][2]["repeatStart"] = True

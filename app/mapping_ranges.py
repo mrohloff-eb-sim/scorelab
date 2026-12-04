@@ -3,11 +3,10 @@
 import hashlib
 import json
 
-from app.notation import DURATIONS
 from app.clefs import bar_clefs
 from app.ensemble import physical_staves
 from app.expression import event_boundaries
-from app.voices import bar_duration, bar_meters, measure_groups, on_tick_grid, tick_number
+from app.voices import bar_duration, bar_meters, measure_groups, tick_number
 from scanner.dataset import HEIGHT, HORIZONTAL_STRIDE, MAX_STAFF_WIDTH, MIN_STAFF_HEIGHT, TOKEN_ID, required_ctc_steps
 
 
@@ -27,7 +26,7 @@ def suggested_closing_tick(group):
 
 
 def describe_ranges(document, ranges):
-    """Build the exact melody target and the written annotations intersecting it."""
+    """Resolve one crop against independent voice timelines and their written annotations."""
     if not isinstance(ranges, list) or not ranges:
         raise ValueError("Select at least one bar or part of a bar.")
     bars = document["measures"]
@@ -36,7 +35,8 @@ def describe_ranges(document, ranges):
     closing_ticks = [suggested_closing_tick(group) for group in groups]
     slot = {bar["id"]: i for i, group in enumerate(groups) for bar in group.values()}
     bounds = {}
-    segments, output_ranges, tokens, chords = [], [], [], []
+    segments = []
+    previous_by_voice = {}
     has_gap = False
     has_empty = False
     for part in ranges:
@@ -58,21 +58,49 @@ def describe_ranges(document, ranges):
         barline = part.get("barline", bool(bar["tokens"]) and end == closing_ticks[slot[mid]])
         if type(barline) is not bool or (barline and end != boundaries[-1]):
             raise ValueError("A closing barline can only be marked at the end of its musical bar.")
-        if segments:
-            prev_index, prev_mid, _, prev_end = segments[-1]
+        # Parallel voices may cover the very same beats. Overlap and reading order
+        # are constraints within each voice, regardless of how its siblings were entered.
+        voice = bar.get("voice", 1)
+        if voice in previous_by_voice:
+            prev_index, prev_mid, prev_end = previous_by_voice[voice]
             if index < prev_index or (index == prev_index and (start < prev_end or not bar["tokens"])):
-                raise ValueError("Order ranges by their place in the score and avoid repeating events within one region.")
+                raise ValueError(f"Order the ranges in voice {voice} by their place in the score and avoid overlapping events in that voice.")
             contiguous = ((index == prev_index and start == prev_end) or
-                          (bar.get("voice", 1) == bars[prev_index].get("voice", 1)
-                           and slot[mid] == slot[prev_mid] + 1 and start == 0
+                          (slot[mid] == slot[prev_mid] + 1 and start == 0
                            and prev_end == max(bar_duration(member) for member in groups[slot[prev_mid]].values())))
             has_gap = has_gap or not contiguous
-        segments.append((index, mid, start, end))
-        output_ranges.append({"measure_id": mid, "start": start, "end": end, "barline": barline})
+        previous_by_voice[voice] = index, mid, end
+        segments.append((index, mid, start, end, barline))
         has_empty = has_empty or not bar["tokens"]
-        tokens.extend(bar["tokens"][boundaries.index(start):boundaries.index(end)])
-        if barline:
-            tokens.append("|")
+
+    # Store canonical range order, so entering all of one part first creates the
+    # same mapping as entering the two parts one bar at a time.
+    segments.sort(key=lambda segment: (segment[0], segment[2]))
+    polyphonic = len(previous_by_voice) > 1
+    first_slot = slot[segments[0][1]]
+    streams = {}
+    aligned_labels = []
+    output_ranges, tokens, chords = [], [], []
+    for index, mid, start, end, barline in segments:
+        bar = bars[index]
+        part = {"measure_id": mid, "start": start, "end": end, "barline": barline}
+        output_ranges.append(part)
+        boundaries = bounds[mid]
+        first, stop = boundaries.index(start), boundaries.index(end)
+        if polyphonic:
+            # The shared offset aligns entrances across voices, independent of the
+            # score's absolute bar numbers and its visual line breaks.
+            events = [{"index": i, "at": boundaries[i], "end": boundaries[i + 1],
+                       "token": bar["tokens"][i]} for i in range(first, stop)]
+            offset = slot[mid] - first_slot
+            streams.setdefault(bar.get("voice", 1), []).append({**part, "bar_offset": offset, "events": events})
+            # Absolute event indices refer to the reviewed revision. Re-indexing a
+            # preceding note outside the crop does not change this time-aligned target.
+            aligned_labels.append([offset, [(e["at"], e["end"], e["token"]) for e in events]])
+        else:
+            tokens.extend(bar["tokens"][first:stop])
+            if barline:
+                tokens.append("|")
         chords.extend({"measure_id": mid, **chord} for chord in bar.get("chords", [])
                       if start <= chord["at"] < end or
                       (not bar["tokens"] and chord["at"] == 0))
@@ -92,7 +120,7 @@ def describe_ranges(document, ranges):
         # A slur may run across the crop without either endpoint lying in it.
         voice = bars[begin[0]].get("voice", 1)
         if any(bars[i].get("voice", 1) == voice and begin < (i, end) and finish >= (i, start)
-               for i, _, start, end in segments):
+               for i, _, start, end, _ in segments):
             spans.append({"kind": span["kind"], "start": first, "end": last})
 
     meters = bar_meters(document)
@@ -102,7 +130,7 @@ def describe_ranges(document, ranges):
     markings = {}
     staff_voices = {}
     overlapping_voice = False
-    for _, mid, start, end in segments:
+    for _, mid, start, end, _ in segments:
         primary = groups[slot[mid]][1]
         marks = {}
         if meters[mid] != first_meter or ("meter" in primary and start == 0):
@@ -142,7 +170,7 @@ def describe_ranges(document, ranges):
             markings.setdefault(mid, {}).update(marks)
     if markings:
         annotations["bar_markings"] = markings
-    voices = {mid: bars[index].get("voice", 1) for index, mid, _, _ in segments}
+    voices = {mid: bars[index].get("voice", 1) for index, mid, _, _, _ in segments}
     if any(voice != 1 for voice in voices.values()):
         # Officially reviewed secondary parts carry their voice provenance in the manifest.
         # Existing primary-only labels keep their original fingerprints across an upgrade.
@@ -152,13 +180,13 @@ def describe_ranges(document, ranges):
     reason = None
     if has_empty:
         reason = "Transcribe the empty bar before using this mapping for training."
-    elif len(set(voices.values())) > 1:
-        reason = "The melody reader needs one voice per training crop."
+    elif polyphonic:
+        reason = "These voices are mapped together. The melody reader trains on one voice per crop."
     elif overlapping_voice:
         reason = "The melody reader needs one voice per training crop. This staff contains another written voice."
     elif has_gap:
         reason = "The melody reader needs one continuous passage per crop."
-    elif any(clefs[mid] != "treble" for _, mid, _, _ in segments):
+    elif any(clefs[mid] != "treble" for _, mid, _, _, _ in segments):
         reason = "Melody training currently uses treble clef labels. Checked symbols still contribute to staff-mark training."
     elif any(any(m.get(key) for key in ("fermatas", "tempos", "tuplets", "noteheads")) for m in markings.values()):
         reason = "This marked passage is outside the melody training vocabulary. Checked symbol boxes can still train the staff-mark reader."
@@ -166,11 +194,16 @@ def describe_ranges(document, ranges):
         reason = "This passage contains notes or durations outside the reader vocabulary."
     # Only content that can affect this review participates in its signature.
     # A title, editor line wrap, or a distant bar edit leaves it valid.
+    # Keep single-voice fingerprints byte-for-byte compatible with earlier reviews.
+    labels = aligned_labels if polyphonic else tokens
     signature = hashlib.sha256(json.dumps(
-        [output_ranges, tokens, annotations, has_gap, has_empty], sort_keys=True
+        [output_ranges, labels, annotations, has_gap, has_empty], sort_keys=True
     ).encode()).hexdigest()
-    return {"ranges": output_ranges, "tokens": tokens, "annotations": annotations,
-            "signature": signature, "training_eligible": reason is None, "training_reason": reason}
+    result = {"ranges": output_ranges, "tokens": tokens, "annotations": annotations,
+              "signature": signature, "training_eligible": reason is None, "training_reason": reason}
+    if polyphonic:
+        result["voice_streams"] = [{"voice": voice, "ranges": streams[voice]} for voice in sorted(streams)]
+    return result
 
 
 def crop_training_reason(box, tokens):

@@ -104,6 +104,7 @@ export function sourceBarIndex(score) {
   const groups = voiceGroups(score);
   const polyphonic = groups.some(group => group.bars.length > 1);
   const index = new Map();
+  let tickOffset = 0;
   groups.forEach((group, i) => {
     // The source reviewer can override the editor's visible ending. A shorter voice,
     // an open line, or a pending continuation does not imply a barline after its last note.
@@ -111,11 +112,95 @@ export function sourceBarIndex(score) {
     const continues = group.primary.systemBreaks?.some(tick => tick >= end);
     const closingTick = !end || group.primary.openEnd || continues ? null : end;
     for (const bar of group.bars) {
-      const label = 'Bar '+(i+1)+(polyphonic ? ' · Voice '+(bar.voice ?? 1) : '');
-      index.set(bar.id, {bar,label,closingTick});
+      const voice=bar.voice ?? 1;
+      const label='Bar '+(i+1)+(polyphonic ? ' · '+sourceVoiceName(score,voice) : '');
+      index.set(bar.id, {bar,label,closingTick,group,tickOffset});
     }
+    // Parallel voice bars share one onset, including pickups and an empty bar.
+    tickOffset += end || group.capacity;
   });
   return index;
+}
+
+// Keep numeric voice IDs visible even when two parts have the same display name.
+export function sourceVoiceName(score, voice) {
+  const name=score.voiceNames?.[voice], number='Voice '+voice;
+  return name && name!==number ? number+' · '+name : number;
+}
+
+export function mappedVoices(score, ranges) {
+  const ids=new Set(ranges.map(range=>range.measure_id));
+  return new Set(score.measures.filter(bar=>ids.has(bar.id)).map(bar=>bar.voice ?? 1));
+}
+
+// Project a crop's selected beats onto other voices at the same musical starts.
+// Notes intersecting an edge are included whole because supervision uses written events.
+export function overlappingVoiceChoices(score, ranges, index=sourceBarIndex(score)) {
+  const windowsByGroup=new Map(), voices=new Set(), choices=new Map();
+  for (const range of ranges) {
+    const item=index.get(range.measure_id);
+    if (!item) continue;
+    const {bar,group,closingTick}=item;
+    voices.add(bar.voice ?? 1);
+    if (!windowsByGroup.has(group)) windowsByGroup.set(group,[]);
+    windowsByGroup.get(group).push({range,bar,closingTick});
+  }
+  for (const [{bars},windows] of windowsByGroup) {
+    const fullBlank=windows.every(({bar})=>!bar.tokens.length);
+    const whole=windows.some(({range,bar})=>range.start===0 && range.end===wholeBar(bar).end);
+    const printedEnd=windows.some(({range,closingTick})=>range.barline ?? (range.end===closingTick));
+    for (const bar of bars) {
+      const voice=bar.voice ?? 1;
+      if (voices.has(voice)) continue;
+      const sameStaff=windows.some(w=>staffForVoice(score,w.bar.voice ?? 1)===staffForVoice(score,voice));
+      const ticks=boundaries(bar), additions=[];
+      if (!bar.tokens.length && whole) {
+        // An unwritten lane is a possible annotation for a whole bar; never invent rests.
+        additions.push(wholeBar(bar));
+      }
+      for (let i=0;i<bar.tokens.length;i++) {
+        const start=ticks[i], end=ticks[i+1];
+        if (!fullBlank && !windows.some(({range})=>start<range.end && range.start<end)) continue;
+        // A held note may intersect two disjoint windows; emit it once.
+        if (additions.at(-1)?.end===start) additions.at(-1).end=end;
+        else additions.push({measure_id:bar.id,start,end,barline:false});
+      }
+      if (!additions.length) continue;
+      const final=additions.at(-1);
+      if (bar.tokens.length && final.end===ticks.at(-1)) final.barline=printedEnd;
+      if (!choices.has(voice)) choices.set(voice,{voice,sameStaff:false,ranges:[]});
+      const choice=choices.get(voice);
+      choice.sameStaff ||= sameStaff;
+      choice.ranges.push(...additions);
+    }
+  }
+  return [...choices.values()].sort((a,b)=>Number(b.sameStaff)-Number(a.sameStaff) || a.voice-b.voice);
+}
+
+// Extend the chosen part at its next unlabelled event. Wrap to an earlier gap
+// when this part is already mapped through its last bar.
+export function nextVoiceRange(score, ranges, voice) {
+  const bars=score.measures.filter(bar=>(bar.voice ?? 1)===voice);
+  const selected=new Map();
+  for (const range of ranges) {
+    if (!selected.has(range.measure_id)) selected.set(range.measure_id,[]);
+    selected.get(range.measure_id).push(range);
+  }
+  const last=bars.findLastIndex(bar=>selected.has(bar.id));
+  const lastEnd=last<0?0:Math.max(...selected.get(bars[last].id).map(range=>range.end));
+  const available=[];
+  for (const [i,bar] of bars.entries()) {
+    const used=selected.get(bar.id) || [], ticks=boundaries(bar);
+    if (!bar.tokens.length && !used.length) available.push({i,range:wholeBar(bar)});
+    for (let n=0;n<bar.tokens.length;n++) {
+      const start=ticks[n],end=ticks[n+1];
+      if (used.some(range=>start<range.end && range.start<end)) continue;
+      const previous=available.at(-1);
+      if (previous?.i===i && previous.range.end===start) previous.range.end=end;
+      else available.push({i,range:{measure_id:bar.id,start,end}});
+    }
+  }
+  return (available.find(({i,range})=>i>last || (i===last && range.start>=lastEnd)) || available[0])?.range;
 }
 
 function voiceRuns(score) {
@@ -213,13 +298,23 @@ export function applySnippet(score, ranges, prediction) {
 }
 
 export function orderedRanges(score, ranges) {
-  // Allow gaps between linked phrases; overlapping supervision belongs in separate image regions.
-  const bars = new Map(score.measures.map((bar, i) => [bar.id, i]));
-  const result = [...ranges].sort((a,b) => bars.get(a.measure_id)-bars.get(b.measure_id) || a.start-b.start);
-  for (const [i, range] of result.entries()) {
-    const before = result[i-1];
-    if (before?.measure_id === range.measure_id && (before.end > range.start || before.start === range.start)) {
-      throw Error('Ranges in one region overlap. Adjust the endpoints or use a second image region.');
+  // Each measure ID identifies one voice. Other voices can cover the same beats.
+  const bars=new Map(score.measures.map((bar,index)=>[bar.id,{bar,index}]));
+  if (!ranges.length) throw Error('Add a bar range to this region.');
+  for (const range of ranges) {
+    const item=bars.get(range.measure_id);
+    if (!item) throw Error('A mapped bar was removed. Choose its replacement or remove the range.');
+    const ticks=boundaries(item.bar);
+    if (!ticks.includes(range.start) || !ticks.includes(range.end) ||
+        (item.bar.tokens.length ? range.start>=range.end : range.start!==0 || range.end!==0)) {
+      throw Error('Choose the first and last written event for each range.');
+    }
+  }
+  const result=[...ranges].sort((a,b)=>bars.get(a.measure_id).index-bars.get(b.measure_id).index || a.start-b.start);
+  for (const [i,range] of result.entries()) {
+    const before=result[i-1];
+    if (before?.measure_id===range.measure_id && (before.end>range.start || before.start===range.start)) {
+      throw Error('Two ranges overlap in the same voice and bar. Adjust an endpoint or remove the duplicate range.');
     }
   }
   return result;

@@ -32,6 +32,28 @@ class MarkIntegrationTests(unittest.TestCase):
         Image.new("L",(420,90),"white").save(stream,format="PNG")
         self.page = self.client.post(self.url+"/pages",files={"files":("staff.png",stream.getvalue(),"image/png")}).json()["pages"][0]
 
+    def test_multiple_mapped_voices_scan_symbols_without_decoding_a_melody(self):
+        # A reviewed mixed crop and the equivalent direct API call use the symbol head only.
+        detail = self.client.get(self.url).json()
+        detail["score"]["measures"] = [{"id": "p", "tokens": ["C4:q"]},
+                                       {"id": "v", "voice": 2, "startWith": "p", "tokens": ["F4:h"]}]
+        saved = self.client.put(self.url, json={"revision": detail["revision"], "score": detail["score"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        body = {"page_id": self.page["id"], "box": [0, 0, 420, 90]}
+        symbols = [{"kind": "fermata", "value": "fermata", "box": [.1, .2, .2, .3]}]
+        with patch("scanner.mark_reader.read_marks", return_value=symbols), patch.object(
+                main, "melody_for_scan", side_effect=AssertionError("unexpected melody scan")):
+            for targets in ({"measure_ids": ["p", "v"]}, {"measure_ids": ["v"], "marks_only": True}):
+                response = self.client.post(self.url + "/recognize", json={**body, **targets})
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertTrue(data["marks_only"])
+                self.assertEqual(data["marks"], symbols)
+                self.assertEqual((data["tokens"], data["bars"], data["model"]), ([], [], None))
+        with patch("app.mark_reviews.mark_checkpoint", return_value=self.root / "no-marks.npz"):
+            response = self.client.post(self.url + "/recognize", json={**body, "marks_only": True})
+        self.assertEqual(response.status_code, 503)
+
     def test_scanner_uses_marks_without_melody_dependencies(self):
         from scanner.mark_samples import staff_scene
         stream = BytesIO()

@@ -1,5 +1,8 @@
 import {renderMarkReview} from './scan-marks.js';
-import {boundaries, covers, describeRange, matchScan, orderedRanges, planScanTargets, sourceBarIndex, wholeBar, wholeScanTargets} from './region-ranges.js';
+import {
+  boundaries, covers, describeRange, mappedVoices, matchScan, nextVoiceRange, orderedRanges, overlappingVoiceChoices,
+  planScanTargets, sourceBarIndex, sourceVoiceName, wholeBar, wholeScanTargets
+} from './region-ranges.js';
 
 /* The inspector keeps scan-space coordinates independent of the displayed image size. */
 const SVG = 'http://www.w3.org/2000/svg';
@@ -123,15 +126,19 @@ export class SourcePanel {
     const auto=this.autoRange, empty=targets.length===1 && score.measures.find(bar=>bar.id===targets[0])?.tokens.length===0;
     const follows=auto || wholeScanTargets(score,ranges).length>0;
     const destination=JSON.stringify([this.detail.id,pageId,this.region,this.ranges,this.mappingId]);
-    const result=await this.actions.recognize(pageId,this.region,targets,follows);
+    // The melody reader emits one sequence. For a layered crop request just the symbol detector.
+    const marksOnly=mappedVoices(score,ranges).size>1;
+    const result=await (marksOnly
+      ? this.actions.recognize(pageId,this.region,targets.slice(0,1),false,true)
+      : this.actions.recognize(pageId,this.region,targets,follows));
     if(destination!==JSON.stringify([this.detail.id,this.pageId,this.region,this.ranges,this.mappingId]))return;
     this.markScan=result;
-    this.preview=result;
+    this.preview=marksOnly?null:result;
     const saved=this.markRows.filter(row=>row.checked);
     // Keep confirmed symbols and their corrected boxes when the user scans a crop again.
     this.markRows=[...saved,...(result.marks || []).filter(mark=>!saved.some(row=>row.kind===mark.kind &&
       row.box.every((v,i)=>Math.abs(v-mark.box[i])<0.01))).map(mark=>({...mark,checked:false}))];
-    if(!this.mappingId && result.tokens?.length){
+    if(!marksOnly && !this.mappingId && result.tokens?.length){
       this.preview.matches=matchScan(this.detail.score,result);
       this.preview.destination={ranges:ranges.map(range=>({...range})),auto};
       // An empty voice or explicit mapping is a writing destination, even when another voice
@@ -301,16 +308,21 @@ export class SourcePanel {
     if (this.drawing) root.append(el('p','Drag around the music on this line. Regions can overlap to include slurs and other markings.','hint'));
     else if (!this.region) root.append(el('p','Select a detected staff or draw a box around a passage.','hint'));
     if (!this.region) return;
-    this.renderRanges(root);
+    const issue=this.renderRanges(root);
+    const multiple=mappedVoices(this.detail.score,this.ranges).size>1;
     tools.append(this.button(this.drawing==='mark'?'Cancel marking':'Mark a missed symbol',()=>{
       this.drawing=this.drawing==='mark'?false:'mark';this.render();
     }));
     if(this.drawing==='mark')root.append(el('p','Draw a tight box around one symbol inside the selected crop.','hint'));
-    const scan=this.button('Scan selected region',()=>this.scanRegion(page.id));
-    scan.disabled=!this.actions.ready();
+    const scan=this.button(multiple?'Scan symbols':'Scan selected region',()=>this.scanRegion(page.id));
+    scan.disabled=Boolean(issue) || !this.actions.ready(multiple);
     root.append(scan);
-    if(!this.actions.ready())root.append(el('p','Scanner model unavailable. Enter the notes manually or import MusicXML.','hint'));
-    if(this.preview) {
+    if (multiple) {
+      root.append(el('p','Review the notes in each voice on the score. Scan symbols finds clefs, meters, chords and fermatas in this crop.','hint'));
+      if (this.markScan && !this.markScan.marks?.length) root.append(el('p','No symbols detected. Use Mark a missed symbol to label one.','hint'));
+    }
+    if(!this.actions.ready(multiple))root.append(el('p',multiple?'Symbol scanner unavailable. You can mark a missed symbol by hand.':'Scanner model unavailable. Enter the notes manually or import MusicXML.','hint'));
+    if(this.preview && !multiple && !issue) {
       const p=el('div',undefined,'result');
       const notes=this.preview.tokens || [];
       p.append(el('strong','Scan suggestion'),el('div',notes.join(' ') || 'No notes detected.'));
@@ -362,7 +374,7 @@ export class SourcePanel {
     const opt=el('label',undefined,'opt');
     const check=el('input');check.type='checkbox';check.checked=this.consent;
     check.onchange=()=>{this.consent=check.checked; this.dirty=true;};
-    opt.append(check,el('span','Contribute this verified region to scanner training.'));
+    opt.append(check,el('span',multiple?'Include this verified region in the multi-voice dataset.':'Contribute this verified region to scanner training.'));
     const save = async verified => {
       const result = await this.actions.saveMapping(this.mappingId,{
         page_id:this.pageId, box:[...this.region], ranges:orderedRanges(this.detail.score,this.ranges),
@@ -371,6 +383,7 @@ export class SourcePanel {
       });
       this.loadMapping(result);this.render();
       const status = !verified ? 'Draft mapping saved.' : !this.consent ? 'Source region verified.'
+        : multiple ? 'Source region verified and included in the multi-voice dataset.'
         : result.training_eligible ? 'Source region verified and added to training.' : 'Source region verified. '+(result.training_reason || 'This passage cannot be used for training.');
       const count=result.verified && result.consent ? result.mark_labels?.length : 0;
       this.actions.notice(status+(count?' '+count+' checked staff markings contributed.':''));
@@ -378,7 +391,7 @@ export class SourcePanel {
     const buttons=el('div',undefined,'actionset');
     const draft=this.button('Save as draft',()=>save(false));
     const verify=this.button('Verify against original',()=>save(true),'btn small primary');
-    draft.disabled=verify.disabled=Boolean(this.preview?.matches?.count && this.preview.matchIndex===undefined);
+    draft.disabled=verify.disabled=Boolean(issue || (this.preview?.matches?.count && this.preview.matchIndex===undefined));
     buttons.append(draft,verify);
     if(this.mappingId) buttons.append(this.button('Remove mapping',async()=>{
       if(await this.actions.deleteMapping(this.mappingId,this.mappingVersion)) {
@@ -403,6 +416,7 @@ export class SourcePanel {
     const index=sourceBarIndex(this.detail.score);
     const field = el('label',undefined,'mapping-picker');
     const choose = el('select');
+    choose.setAttribute('aria-label','Saved regions');
     choose.append(new Option('Choose a saved region…',''));
     // A selector keeps nested or identical boxes reachable, including links on other pages.
     this.detail.pages.forEach((page,pageIndex) => {
@@ -441,15 +455,27 @@ export class SourcePanel {
     wrap.setAttribute('aria-label','Mapped passage');
     wrap.append(el('h3','Mapped passage'));
     const current=this.mappings().find(m=>m.id===this.mappingId);
-    if(current?.verified && current.consent && !current.training_eligible && current.training_reason) {
+    const voices=mappedVoices(score,this.ranges);
+    if(current?.verified && current.consent && !current.training_eligible && current.training_reason && voices.size===1) {
       wrap.append(el('p',current.training_reason,'hint'));
     }
     if(current?.stale) wrap.append(el('p','The notation changed. Check the highlighted events and verify this passage again.','hint'));
     wrap.append(el('p','Choose the first and last note or rest visible in the crop. For a bar split over two lines, map each crop to its part of the same bar.','hint'));
-    const changed = () => {this.dirty=true;this.autoRange=false;this.preview=null;this.render();};
+    if (voices.size>1) {
+      const names=[...voices].map(voice=>sourceVoiceName(score,voice)).join(', ');
+      wrap.append(el('p','Voices in this region: '+names+'.','region-voices'));
+    }
+    const changed = () => {
+      // Changing which parts the crop represents requires a fresh choice to contribute it.
+      const next=mappedVoices(score,this.ranges);
+      if (voices.size!==next.size || [...voices].some(voice=>!next.has(voice))) this.consent=false;
+      this.dirty=true;this.autoRange=false;this.markScan=null;this.preview=null;this.render();
+    };
     this.ranges.forEach((range,i)=>{
       const section=el('fieldset',undefined,'mapping-range');
-      section.append(el('legend','Range '+(i+1)));
+      const bar=barIndex.get(range.measure_id)?.bar;
+      const voice=bar && sourceVoiceName(score,bar.voice ?? 1);
+      section.append(el('legend','Range '+(i+1)+(voices.size>1 && voice?' · '+voice:'')));
       const select = (name,options,value,change) => {
         const field=el('label'), input=el('select');
         field.append(el('span',name),input);
@@ -463,7 +489,6 @@ export class SourcePanel {
       select('Bar',bars.map(bar=>[barIndex.get(bar.id).label,bar.id]),range.measure_id,id=>{
         this.ranges[i]=wholeBar(bars.find(bar=>bar.id===id));
       });
-      const bar=bars.find(bar=>bar.id===range.measure_id);
       if(bar?.tokens.length) {
         const ticks=boundaries(bar);
         const name = (token,n) => `${n+1} · ${token}`;
@@ -487,15 +512,51 @@ export class SourcePanel {
       if(this.ranges.length>1)section.append(this.button('Remove range',()=>{this.ranges.splice(i,1);changed();},'tiny danger-text'));
       wrap.append(section);
     });
-    wrap.append(this.button('Add bar range',()=>{
-      const last=this.ranges.at(-1), index=bars.findIndex(bar=>bar.id===last.measure_id);
-      // A suffix of the last bar or the following bar makes a useful starting point for the next range.
-      const bar=bars[index], end=bar && boundaries(bar).at(-1);
-      const following=bars.slice(index+1).find(candidate=>(candidate.voice??1)===(bar?.voice??1));
-      this.ranges.push(bar && last.end<end ? {measure_id:bar.id,start:last.end,end} : wholeBar(following || bars[Math.min(bars.length-1,index+1)]));
-      changed();
-    }));
+    const additions=el('div',undefined,'actionset');
+    for (const voice of voices) {
+      const next=nextVoiceRange(score,this.ranges,voice);
+      const add=this.button(voices.size===1?'Add bar range':'Add range to voice '+voice,()=>{
+        this.ranges.push(next);changed();
+      });
+      add.disabled=!next;
+      if (!next) add.title='All written ranges in this voice are already mapped.';
+      additions.append(add);
+    }
+    // The free bar selector also permits linking sequential passages in different
+    // parts, including older scores where the two voices have no common start.
+    if ([...additions.children].every(button=>button.disabled)) {
+      const other=bars.find(bar=>!voices.has(bar.voice ?? 1));
+      if (other) {
+        const add=this.button('Add bar range',()=>{this.ranges.push(wholeBar(other));changed();});
+        if (voices.size===1) additions.replaceChildren(add);
+        else additions.append(add);
+      }
+    }
+    wrap.append(additions);
+    let issue='';
+    try { orderedRanges(score,this.ranges); } catch (error) { issue=error.message; }
+    if (issue) {
+      const alert=el('p',issue,'region-range-error');alert.setAttribute('role','alert');wrap.append(alert);
+    } else {
+      const choices=overlappingVoiceChoices(score,this.ranges,barIndex);
+      if (choices.length) {
+        const row=el('div',undefined,'overlap-controls');
+        const field=el('label'), select=el('select');
+        select.setAttribute('aria-label','Overlapping voice');
+        for (const {voice,sameStaff} of choices) {
+          select.add(new Option(sourceVoiceName(score,voice)+(sameStaff?' (same staff)':''),String(voice)));
+        }
+        field.append(el('span','Overlapping voice'),select);
+        const add=this.button('Add overlapping voice',()=>{
+          const choice=choices.find(option=>option.voice===Number(select.value));
+          this.ranges.push(...choice.ranges);changed();
+        });
+        row.append(field,add);
+        wrap.append(row,el('p','Adds this voice across the selected bars. Notes crossing a crop boundary are included in full. You can adjust each range.','hint'));
+      }
+    }
     root.append(wrap);
+    return issue;
   }
 
   drawPage(root,page) {

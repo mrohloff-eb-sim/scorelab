@@ -26,7 +26,7 @@ const letters = 'CDEFGAB';
 const clone = value => structuredClone(value);
 const scorePath = (suffix = '') => '/api/scores/'+detail.id+suffix;
 let detail=null, library=[], selected={measureId:null,index:-1}, undoStack=[], redoStack=[];
-let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false;
+let dirty=false, timer=null, inFlight=null, conflicted=false, lock=false, modelReady=false, markModelReady=false;
 let changeId=0, zoom=100, toastTimer, nextDuration='q', playback=null;
 let mode='select', spanStart=null, linkAnchor=null, modalGeneration=0;
 const staff = new StaffEditor($('staff'), {
@@ -845,7 +845,7 @@ function inKey(letter,octave) {
 
 const inspector=new SourcePanel($('source-panel'), {
   applyMarks:apply=>edit(apply),
-  ready:()=>modelReady,notice,measureId:()=>selected.measureId,noteIndex:()=>selected.index,
+  ready:(marksOnly=false)=>marksOnly?markModelReady:modelReady,notice,measureId:()=>selected.measureId,noteIndex:()=>selected.index,
   highlight:ranges=>staff.markSourceRanges(ranges),
   focusRange:range=>{
     const bar=detail.score.measures.find(bar=>bar.id===range.measure_id);
@@ -879,7 +879,10 @@ const inspector=new SourcePanel($('source-panel'), {
     });
   },
   loadXML:async()=>{await flush();return request(scorePath('/xml'));},
-  recognize:(pageId,box,measure_ids,followVoice=false)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box,measure_ids,follow_voice:followVoice})),
+  // Shared-staff crops can request symbol boxes without decoding a single melody.
+  recognize:(pageId,box,measure_ids,followVoice=false,marksOnly=false)=>locked(()=>request(scorePath('/recognize'),'POST',{
+    page_id:pageId,box,measure_ids,follow_voice:followVoice,marks_only:marksOnly
+  })),
   saveMapping:(id,body)=>locked(async()=>{
     const result=await request(scorePath('/mappings'+(id?'/'+encodeURIComponent(id):'')),id?'PUT':'POST',{
       ...body,version:id ? inspector.mappingVersion : undefined,revision_id:detail.revision
@@ -1397,7 +1400,7 @@ window.addEventListener('beforeunload',event=>{
 // Restore the last score for this browser. A fresh workspace starts with an editable melody.
 guard(async()=>{
   const [scores,status]=await Promise.all([request('/api/scores'),request('/api/status'),scoreLibrary.loadFolders()]);
-  library=scores;modelReady=status.model_ready || status.mark_model_ready;
+  library=scores;markModelReady=Boolean(status.mark_model_ready);modelReady=status.model_ready || markModelReady;
   const remembered=localStorage.getItem('scorelab.selected');
   const id=library.find(s=>s.id===remembered)?.id||library[0]?.id;
   const first=id?await request('/api/scores/'+id):await request('/api/library/starter','POST');

@@ -23,3 +23,23 @@ test('place chord on a beat without a melody and keep it through a subsequent re
   applyStaffMarks(score,[{kind:'chord',value:'Am',target:points[2]}]);
   assert.deepEqual(score.measures[0].chords,[{at:8,symbol:'Am'}]);
 });
+
+test('overlapping voices keep one beat and require a score position for a fermata',()=>{
+  const score={beats:4,beat_type:4,staffGroups:[[1,3]],measures:[
+    {id:'a',tokens:['D4:q','E4:q']},{id:'low',voice:3,startWith:'a',tokens:['F3:h']},
+    {id:'b',tokens:['F4:h']},{id:'lowb',voice:3,startWith:'b',tokens:['D3:h']}
+  ]};
+  // List the whole upper line first, then the lower line, as a reviewer may enter them.
+  const ranges=['a','b','low','lowb'].map(measure_id=>({measure_id,start:0,end:8}));
+  const notes=markTargets(score,ranges,'fermata');
+  assert.deepEqual(notes.map(p=>[p.id,p.offset]),[['a',0],['low',0],['a',4],['b',8],['lowb',8]]);
+  assert.equal(proposeMarkTarget({x:.5},null,notes,ranges,true),-1);
+  const target=notes.find(p=>p.id==='lowb');
+  applyStaffMarks(score,[{kind:'fermata',value:'fermata',target}]);
+  assert.deepEqual(score.measures[3].fermatas,[{index:0,hold:2}]);
+  assert.equal(score.measures[2].fermatas,undefined);
+  // Both voices print on the same staff and share one meter and clef choice per bar.
+  for(const kind of ['meter','clef'])assert.equal(markTargets(score,ranges,kind).length,2);
+  score.staffGroups=[[1],[3]];
+  assert.equal(markTargets(score,ranges,'clef').length,4);
+});

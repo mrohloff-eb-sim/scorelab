@@ -9,15 +9,17 @@ import os
 import zipfile
 from xml.etree import ElementTree as ET
 from pathlib import Path
+from tempfile import TemporaryFile
 from threading import Lock
 from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from . import folders, mappings, notation, score_delete, store
 from .combine_bars import combine_router
@@ -47,7 +49,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.9.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.10.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -106,6 +108,7 @@ class Region(BaseModel):
 class ScanRegion(Region):
     measure_ids: list[str] = Field(default_factory=list, max_length=1024)
     follow_voice: bool = False
+    marks_only: bool = False
 
 
 class Confirmation(Region):
@@ -385,15 +388,19 @@ def recognize(sid: str, body: ScanRegion):
         image = source_image(db, sid, body).crop(tuple(body.box))
         document = json.loads(store.current(db, sid)["document"])
         targets = body.measure_ids or [document["measures"][0]["id"]]
-        ids = {bar["id"] for bar in document["measures"]}
-        if any(mid not in ids for mid in targets):
+        voices = {bar["id"]: bar.get("voice", 1) for bar in document["measures"]}
+        if any(mid not in voices for mid in targets):
             raise HTTPException(422, "A selected scan target no longer exists.")
-        selected_meters, target_clefs = scan_voice_context(document, targets, body.follow_voice)
+        # Simultaneous voice labels have no single melody ordering for the CTC decoder.
+        marks_only = body.marks_only or len({voices[mid] for mid in targets}) > 1
+        selected_meters, target_clefs = scan_voice_context(document, targets, body.follow_voice and not marks_only)
         capacities = [m["beats"] * 16 // m["beat_type"] for m in selected_meters]
     from .mark_reviews import mark_checkpoint
     mark_path = mark_checkpoint(DATA)
     path = model_path()
-    melody_ready = path.is_file() and find_spec("torch") is not None
+    melody_ready = not marks_only and path.is_file() and find_spec("torch") is not None
+    if marks_only and not mark_path.is_file():
+        raise HTTPException(503, "Configure the staff-mark checkpoint to scan symbols.")
     if not melody_ready and not mark_path.is_file():
         raise HTTPException(503, "Configure a melody or staff-mark checkpoint to scan.")
     warnings, marks = [], []
@@ -405,6 +412,10 @@ def recognize(sid: str, body: ScanRegion):
             marks = read_marks(image, checkpoint=mark_path)
         else:
             warnings.append("Staff-mark model unavailable. Only the melody was requested.")
+        if marks_only:
+            # Symbol boxes remain in the crop's coordinates until a reviewer chooses the musical target.
+            return {**result, "model": None, "meters": selected_meters, "marks": marks,
+                    "marks_only": True, "warnings": []}
         if not melody_ready:
             warnings.append("Mark suggestions only. Install requirements-ml.txt and a melody checkpoint to read notes.")
         elif not body.follow_voice and len(set(target_clefs)) > 1:
@@ -487,6 +498,24 @@ def verify(sid: str, body: Confirmation):
         mappings.sync_legacy(db, sid, doc, body, eligible)
         anchors = store.active_anchors(db, sid, doc)
     return {"saved": saved, "did_verify": True, "training_eligible": eligible, "anchors": anchors}
+
+
+@app.get("/api/admin/polyphonic-regions.zip")
+def polyphonic_regions_zip():
+    from research.polyphonic_export import write_archive
+    # Finish a consistent review snapshot before releasing it to the browser.
+    # Temporary storage bounds memory for workspaces with many source pages.
+    output = TemporaryFile()
+    try:
+        write_archive(DATA, output)
+        output.seek(0)
+        return StreamingResponse(iter(lambda: output.read(64 * 1024), b""), media_type="application/zip",
+                                 headers={"Content-Disposition": 'attachment; filename="polyphonic-regions.zip"',
+                                          "Cache-Control": "no-store"},
+                                 background=BackgroundTask(output.close))
+    except BaseException:
+        output.close()
+        raise
 
 
 # Register JSON endpoints first so the editor's static-file mount cannot shadow them.

@@ -23,3 +23,10 @@
 .scan-mark-review > div { display:grid; grid-template-columns: minmax(0,1fr) minmax(60px,1fr); gap:5px; padding:8px 0; border-top:1px solid #d5dad7; }
 .scan-mark-review > div > select:last-child { grid-column:1 / -1; }
 .scan-mark-review input:not([type="checkbox"]), .scan-mark-review select { width:100%; min-width:0; }
+
+/* Let the named voice selector and its action wrap within a narrow inspector. */
+.overlap-controls { display:flex; flex-wrap:wrap; align-items:end; gap:6px; margin:9px 0 3px; }
+.overlap-controls label { display:grid; gap:3px; min-width:100px; flex:1; font-size:12px; }
+.overlap-controls select { width:100%; min-width:0; }
+.region-voices { margin:6px 0; font-size:12px; font-weight:600; }
+.region-range-error { margin:6px 0; color:#87381f; font-size:12px; }

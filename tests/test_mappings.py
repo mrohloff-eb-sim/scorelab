@@ -47,6 +47,70 @@ class RegionMappingTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["mapping"]
 
+    def test_one_crop_keeps_two_overlapping_voices_across_two_bars(self):
+        # The same image rectangle describes two independent, partially labeled melodies.
+        first, second = self.doc["measures"][:2]
+        self.doc["measures"] = [bar for primary in (first, second) for bar in (
+            primary, {"id": "l-" + primary["id"], "voice": 4, "startWith": primary["id"],
+                      "tokens": ["R:q", "A3:h", "G3:q"]})]
+        self.doc["staffGroups"] = [[1, 4]]
+        self.assertEqual(self.client.put(self.url, json={"score": self.doc, "revision": 1}).status_code, 200)
+        upper = [self.part(0, 0, 8), self.part(1, 0, 4)]
+        lower = [{**part, "measure_id": "l-" + part["measure_id"], "start": 4, "end": 12} for part in upper]
+        saved = self.create(self.body(*lower, *upper, revision_id=2))
+        expected_ids = [r["measure_id"] for pair in zip(upper, lower) for r in pair]
+        self.assertEqual([r["measure_id"] for r in saved["ranges"]], expected_ids)
+        self.assertTrue(saved["verified"] and saved["consent"])
+        self.assertFalse(saved["training_eligible"])
+        self.assertEqual(reviewed_rows(self.root), [])
+        again = self.create(self.body(lower[0], upper[0], upper[1], lower[1], revision_id=2))
+        self.assertEqual((saved["id"], saved["version"]), (again["id"], again["version"]))
+        for bad in ([lower[1], *upper, lower[0]], [*upper, lower[0], lower[0]]):
+            response = self.client.post(self.url + "/mappings", json=self.body(*bad, revision_id=2))
+            self.assertEqual(response.status_code, 422)
+        self.doc["measures"][1]["tokens"][2] = "E3:q"  # outside the reviewed interval
+        untouched = self.client.put(self.url, json={"score": self.doc, "revision": 2}).json()["mappings"][0]
+        self.assertEqual(untouched, saved)
+        self.doc["measures"][3]["tokens"][1] = "F3:h"  # inside voice 4's second interval
+        stale = self.client.put(self.url, json={"score": self.doc, "revision": 3}).json()["mappings"][0]
+        self.assertTrue(stale["stale"])
+        self.assertFalse(stale["verified"] or stale["consent"])
+        self.assertEqual(stale["ranges"], saved["ranges"])
+
+    def test_upgrade_preserves_mixed_reviews_and_detects_drift_between_voices(self):
+        # v0.9 fingerprints could miss a shift of one voice across a barline.
+        primary = self.doc["measures"][0]
+        self.doc["staffGroups"] = [[1, 2]]
+        self.doc["measures"].insert(1, {"id": "lower", "startWith": primary["id"], "voice": 2, "tokens": ["G3:q"]})
+        lower = {"measure_id": "lower", "start": 0, "end": 4}
+        self.assertEqual(self.client.put(self.url, json={"score": self.doc, "revision": 1}).status_code, 200)
+        mapping = self.create(self.body(lower, self.part(1, 0, 4), revision_id=2))
+
+        def simulate_old_workspace(doc):
+            # Leave the pinned revision untouched and write the document as an older release would.
+            with store.connect(self.root, write=True) as db:
+                db.execute("DELETE FROM scorelab_migrations WHERE name='voice_region_alignment_v1'")
+                db.execute("UPDATE region_mappings SET signature='old-mixed-fingerprint'")
+                db.execute("INSERT OR REPLACE INTO revisions VALUES(?,?,?)",
+                           (self.url.rsplit("/", 1)[1], 3, json.dumps(doc)))
+                db.execute("UPDATE scores SET revision=3")
+            store.initialize(self.root)
+        self.doc["title"] = "Updated title"
+        simulate_old_workspace(self.doc)
+        migrated, = self.client.get(self.url).json()["mappings"]
+        self.assertEqual(mapping, migrated)
+        voice = self.doc["measures"].pop(1)
+        voice["startWith"] = self.ids[1]
+        self.doc["measures"].insert(2, voice)
+        simulate_old_workspace(self.doc)
+        drifted, = self.client.get(self.url).json()["mappings"]
+        self.assertEqual(drifted["id"], mapping["id"])
+        self.assertTrue(drifted["stale"])
+        self.assertFalse(drifted["consent"] or drifted["verified"])
+        # New chronological sorting must not create a second crop with identical endpoints.
+        duplicate = self.client.post(self.url + "/mappings", json=self.body(self.part(1, 0, 4), lower, revision_id=3))
+        self.assertEqual(duplicate.status_code, 409)
+
     def test_staff_order_is_per_score_and_keeps_source_reviews(self):
         primary = self.doc["measures"][0]
         # A silent companion has its own editable bar, independent of its position on paper.

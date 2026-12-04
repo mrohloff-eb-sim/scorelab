@@ -59,6 +59,16 @@ Use **New folder** to create a folder, then **Move** beside a score to file it. 
 
 `examples/staff.musicxml` contains the reference for the sample. Drop it into a new score to compare the expected notation with your transcription.
 
+## Map overlapping voices to one region
+
+In **Original scan**, draw one box around the shared staff. Select the bar and the first and last visible events in one voice. Use **Add bar range** if the crop continues into the next bar. Under **Overlapping voice**, choose the other part and click **Add overlapping voice**. ScoreLab adds its notes and rests that overlap the selected beats. Adjust each range and click **Verify against original**. The rectangle stays linked to both voices, and selecting a mapped note in either voice takes you back to that scan.
+
+For example, voice 3 can sing two quarter notes while voice 4 holds a half note beneath them. Map the two quarters in voice 3 and the one half note in voice 4 to the same box. If the held note crosses the edge of the selected passage, ScoreLab initially includes that whole written event. You can also draw overlapping boxes to capture a slur extending onto the next line.
+
+**Scan symbols** can suggest clefs, meters, chord symbols and fermatas in a mixed passage. Review the symbol and select its intended position when several are possible. The shipped melody model reads one voice at a time. Enter the simultaneous notes in their respective voices or import them from MusicXML.
+
+To use the crop for research, check **Include this verified region in the multi-voice dataset** before verifying. Under **Admin settings**, choose **Export multi-voice regions**. The ZIP contains PNG crops and a JSONL manifest. Each labelled event has a voice, a bar offset and start/end ticks within that bar. Notes in different voices can begin on the same tick. Only the listed ranges supply labels. Unlisted voices and unwritten measures can still contain music in the image. The existing melody trainer uses its own single-voice examples.
+
 ## Mapping a bar that continues on another line
 
 Keep the music in one editor bar. Draw a separate rectangle around each printed line. In a 4/4 bar with four quarter notes, the two halves could look like this:
@@ -123,7 +133,7 @@ Individual source ranges follow their written bars. A region whose mapped music 
 | Scanner | A CTC melody reader proposes a single line of pitches, rests, eighth/quarter/half durations and barlines. An independent staff-mark reader proposes clefs, time signatures, chord symbols and fermatas with image boxes. Both readers ship with weights and local training code. |
 | Research | Reproducible synthetic datasets, opt-in verified real crops, grouped splits, versioned candidate models and controlled comparisons. Admin reports synthetic and reviewed test errors separately. The packaged benchmark includes a small sample of photographed music. |
 
-For a polyphonic page, select one physical staff per crop. The editor lets you assign the intended voice. Two simultaneous melodies sharing a staff, stacked noteheads, lyrics and performer names still need manual transcription. Treble, bass, alto and tenor clefs can be reviewed. The melody model learned treble positions; for the other clefs, ScoreLab converts those positions to sounding pitches. Its trained durations are eighth, quarter and half notes. Whole, dotted and shorter values, tuplets, ties and slurs need review or manual entry.
+For a melody scan, select one physical staff per crop and assign the intended voice. A multi-voice mapping can retain the complete shared-staff crop. Two simultaneous melodies sharing a staff, stacked noteheads, lyrics and performer names still need manual transcription. Treble, bass, alto and tenor clefs can be reviewed. The melody model learned treble positions; for the other clefs, ScoreLab converts those positions to sounding pitches. Its trained durations are eighth, quarter and half notes. Whole, dotted and shorter values, tuplets, ties and slurs need review or manual entry.
 
 To try the mark reader, upload `examples/reading-marks.png`: it contains a tenor clef, common time, a C6 chord symbol and two fermatas. In **Original scan**, leave enough space around the staff to include its chord symbols and fermatas. The numbered mark boxes correspond to editable suggestions. Correct the symbol and attachment, then apply the checked marks. Use **Mark a missed symbol** to draw a training box around a missed marking. A **verified** source mapping with the training contribution option selected can contribute checked boxes to the staff-mark reader independently of the melody label. See the [recognition architecture and evaluation guide](models/SCANNER.md).
 

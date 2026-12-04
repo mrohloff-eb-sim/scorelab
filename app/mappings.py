@@ -115,6 +115,45 @@ def sync_legacy(db, sid, doc, body, eligible):
             eligible and body.consent, eligible=eligible)
 
 
+def _upgrade_voice_signatures(db):
+    """Retain existing mixed-voice reviews and check their original musical alignment."""
+    name = "voice_region_alignment_v1"
+    if db.execute("SELECT 1 FROM scorelab_migrations WHERE name=?", (name,)).fetchone():
+        return
+    from .ensemble import prior_staff_order
+
+    # v0.9 allowed score-ordered mixed ranges but its fingerprint did not encode
+    # their relative barlines. Compare the pinned review to the current revision
+    # once, before the next autosave or training export.
+    for row in db.execute("""SELECT m.*, r.document AS reviewed, c.document AS current
+                          FROM region_mappings m JOIN scores s ON s.id=m.score_id
+                          JOIN revisions r ON r.score_id=s.id AND r.rev=m.revision
+                          JOIN revisions c ON c.score_id=s.id AND c.rev=s.revision
+                          WHERE m.eligible=0 AND m.stale=0"""):
+        ranges = json.loads(row["ranges"])
+        if len({r["measure_id"] for r in ranges}) < 2:
+            continue
+        reviewed = json.loads(row["reviewed"])
+        selected = {r["measure_id"] for r in ranges}
+        if len({b.get("voice", 1) for b in reviewed["measures"] if b["id"] in selected}) < 2:
+            continue
+        try:
+            expected = describe_ranges(reviewed, ranges)["signature"]
+            current = json.loads(row["current"])
+            desc = describe_ranges(current, ranges)
+            comparison = prior_staff_order(reviewed, current)
+            if (expected == desc["signature"] or
+                    (comparison is not current and expected == describe_ranges(comparison, ranges)["signature"])):
+                db.execute("UPDATE region_mappings SET signature=?, reason=?, ranges=? WHERE id=?",
+                           (desc["signature"], desc["training_reason"], json.dumps(desc["ranges"]), row["id"]))
+                continue
+        except ValueError:
+            # Lost measures and invalid event boundaries remain editable as stale links.
+            pass
+        _invalidate_review(db, row)
+    db.execute("INSERT INTO scorelab_migrations(name) VALUES (?)", (name,))
+
+
 def initialize_mappings(db):
     db.execute("""CREATE TABLE IF NOT EXISTS region_mappings (
         id TEXT PRIMARY KEY, score_id TEXT NOT NULL REFERENCES scores(id) ON DELETE CASCADE,
@@ -126,6 +165,7 @@ def initialize_mappings(db):
         db.execute("ALTER TABLE region_mappings ADD COLUMN mark_labels TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS mappings_by_score ON region_mappings(score_id)")
     db.execute("CREATE TABLE IF NOT EXISTS scorelab_migrations (name TEXT PRIMARY KEY)")
+    _upgrade_voice_signatures(db)
     if db.execute("SELECT 1 FROM scorelab_migrations WHERE name='region_mappings'").fetchone():
         return
 
@@ -196,11 +236,16 @@ def invalidate_changed(db, sid, document, comparison=None):
         except ValueError:
             # A deleted measure or a moved note boundary leaves an editable mapping for repair.
             pass
-        feedback.withdraw_mapping(db, sid, row["id"])
-        _remove_legacy_example(db, row)
-        db.execute("""UPDATE region_mappings SET stale=1,verified=0,consent=0,eligible=0,
-                      reason=?,version=version+1 WHERE id=?""",
-                   ("The mapped notation changed. Review the intervals against the source again.", row["id"]))
+        _invalidate_review(db, row)
+
+
+def _invalidate_review(db, row):
+    # Removing a review and its previously exported labels is a single transaction.
+    feedback.withdraw_mapping(db, row["score_id"], row["id"])
+    _remove_legacy_example(db, row)
+    db.execute("""UPDATE region_mappings SET stale=1,verified=0,consent=0,eligible=0,
+                  reason=?,version=version+1 WHERE id=?""",
+               ("The mapped notation changed. Review the intervals against the source again.", row["id"]))
 
 
 def _find(db, sid, mid, version):
@@ -236,9 +281,15 @@ def _persist(root, sid, body, mid=None):
             labels = json.loads(old["mark_labels"])
         # Repeated POSTs for an identical saved mapping are idempotent; overlapping boxes and
         # shared bar intervals are independent even when just one pixel or one note differs.
-        duplicate = db.execute("""SELECT * FROM region_mappings WHERE score_id=? AND page_id=?
-            AND box=? AND ranges=? AND id!=?""", (sid, body.page_id, json.dumps(body.box),
-            json.dumps(desc["ranges"]), mid or "")).fetchone()
+        def intervals(parts):
+            return {(r["measure_id"], r["start"], r["end"], r["barline"]) for r in parts}
+
+        # A stale review can predate a move that changed how the voices interleave.
+        # Its identity is still the exact set of source intervals in this rectangle.
+        target = intervals(desc["ranges"])
+        same_box = db.execute("""SELECT * FROM region_mappings WHERE score_id=? AND page_id=?
+            AND box=? AND id!=?""", (sid, body.page_id, json.dumps(body.box), mid or ""))
+        duplicate = next((row for row in same_box if intervals(json.loads(row["ranges"])) == target), None)
         if duplicate:
             if (not mid and not duplicate["stale"] and duplicate["verified"] == body.verified
                     and duplicate["consent"] == body.consent and json.loads(duplicate["mark_labels"]) == labels):
