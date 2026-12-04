@@ -199,6 +199,21 @@ async function change(path, body, successMessage) {
   }
 }
 
+// Workspace selection is a server setting. This page only displays the active database.
+async function showLibraryLocation() {
+  const database = byId("workspace-database");
+  try {
+    const location = await request("/api/admin/workspace");
+    database.textContent = location.database_path;
+    byId("workspace-scores").textContent = String(location.score_count);
+    byId("workspace-source").textContent = location.source;
+  } catch (error) {
+    database.textContent = "Could not read the active workspace. " + error.message;
+  }
+}
+if (location.hash === "#workspace-recovery") byId("workspace-recovery").open = true;
+showLibraryLocation();
+
 byId("start-form").addEventListener("submit", event => {
   event.preventDefault();
   if (!byId("start").disabled) {

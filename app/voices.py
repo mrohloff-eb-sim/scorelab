@@ -40,3 +40,36 @@ def measure_groups(measures):
         else:
             groups[-1][bar["voice"]] = bar
     return groups
+
+
+def scan_voice_context(document, targets, follow_voice):
+    """Resolve the meter and clef at each possible destination of a scanned line."""
+    from .clefs import bar_clefs
+    from .ensemble import physical_staves
+
+    meters = bar_meters(document)
+    clefs = bar_clefs(document)
+    if not follow_voice:
+        return [meters[mid] for mid in targets], [clefs[mid] for mid in targets]
+
+    groups = measure_groups(document["measures"])
+    starts = {bar["id"]: (i, voice) for i, group in enumerate(groups) for voice, bar in group.items()}
+    start, voice = starts[targets[0]]
+    if any(starts[mid] != (start + i, voice) for i, mid in enumerate(targets)):
+        raise ValueError("Choose consecutive whole bars in one voice for this scan.")
+    upcoming_meters, upcoming_clefs = [], []
+    current = clefs[targets[0]]
+    for group in groups[start:]:
+        if voice in group:
+            current = clefs[group[voice]["id"]]
+        else:
+            # A missing lane inherits its own clef or its current shared staff's clef.
+            staves = physical_staves(sorted(set(group) | {voice}), document.get("staffGroups"),
+                                     document.get("sharedStaff", False))
+            staff = next(staff for staff in staves if voice in staff)
+            companion = next((group[v] for v in staff if v in group), None)
+            if companion is not None:
+                current = clefs[companion["id"]]
+        upcoming_meters.append(meters[group[1]["id"]])
+        upcoming_clefs.append(current)
+    return upcoming_meters, upcoming_clefs

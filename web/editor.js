@@ -338,7 +338,7 @@ function edit(operation,{explicitSpanEdit=false}={}) {
   } catch(err) {
     detail.score=snapshot.score;selected=snapshot.selection;paint();notice(err.message);return;
   }
-  if(JSON.stringify(snapshot.score)===JSON.stringify(detail.score)){paint();return;}
+  if(JSON.stringify(snapshot.score)===JSON.stringify(detail.score)){paint();return false;}
   undoStack.push(snapshot);if(undoStack.length>80)undoStack.shift();
   const removed=(snapshot.score.spans?.length||0)-(detail.score.spans?.length||0);
   const changes=[];
@@ -847,7 +847,7 @@ const inspector=new SourcePanel($('source-panel'), {
     });
   },
   loadXML:async()=>{await flush();return request(scorePath('/xml'));},
-  recognize:(pageId,box,measure_ids)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box,measure_ids})),
+  recognize:(pageId,box,measure_ids,followVoice=false)=>locked(()=>request(scorePath('/recognize'),'POST',{page_id:pageId,box,measure_ids,follow_voice:followVoice})),
   saveMapping:(id,body)=>locked(async()=>{
     const result=await request(scorePath('/mappings'+(id?'/'+encodeURIComponent(id):'')),id?'PUT':'POST',{
       ...body,version:id ? inspector.mappingVersion : undefined,revision_id:detail.revision
@@ -868,10 +868,11 @@ const inspector=new SourcePanel($('source-panel'), {
   apply:(result,measureId,targets)=>{
     let nextRanges;
     const changed=edit(score=>{
-      nextRanges=applyScan(score,measureId,result,targets);
+      nextRanges=applyScan(score,measureId,result,targets,mappedBarIds());
       selected={measureId,index:-1};
     });
-    return changed ? nextRanges : null;
+    // Identical notation can still establish a new crop mapping to these exact bars.
+    return changed === undefined ? null : nextRanges;
   }
 });
 

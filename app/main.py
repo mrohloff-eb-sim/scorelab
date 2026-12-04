@@ -22,12 +22,14 @@ from pydantic import BaseModel, Field
 from . import folders, mappings, notation, score_delete, store
 from .combine_bars import combine_router
 from .images import MAX_BYTES, MAX_PAGES, decode
+from .workspace import DATABASE, check_selected, remember_after_start, resolve_workspace
 from .training_admin import training_router
 from .mark_training import router as mark_training_router
 
 BASE = Path(__file__).resolve().parents[1]
-# The default location is relative to the checkout; an environment override is useful in tests.
-DATA = Path(os.environ.get("SCORELAB_DATA", BASE / "data")).resolve()
+# Keep the selected data root fixed for this process, including the model and feedback stores.
+WORKSPACE = resolve_workspace(BASE)
+DATA = WORKSPACE.directory
 MODEL = Path(os.environ.get("SCORELAB_MODEL", DATA / "models" / "active.pt")).resolve()
 _demo_model = BASE / "models" / "synthetic-baseline.pt"
 _marked_melody = BASE / "models" / "marked-staff-melody.pt"
@@ -37,11 +39,15 @@ inference_lock = Lock()
 
 @asynccontextmanager
 async def lifespan(app):
+    if DATA == WORKSPACE.directory:
+        check_selected(WORKSPACE)
     store.initialize(DATA)
+    if DATA == WORKSPACE.directory:
+        remember_after_start(WORKSPACE)
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.8.1", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -99,6 +105,7 @@ class Region(BaseModel):
 
 class ScanRegion(Region):
     measure_ids: list[str] = Field(default_factory=list, max_length=1024)
+    follow_voice: bool = False
 
 
 class Confirmation(Region):
@@ -142,6 +149,15 @@ def model_info():
         return {"model_ready": False, "model_version": None}
     stat = path.stat()
     return {"model_ready": True, "model_version": model_hash(path, stat.st_mtime_ns, stat.st_size)}
+
+
+@app.get("/api/admin/workspace")
+def active_workspace():
+    # Only the active location is exposed. Filesystem discovery and switching stay in the local CLI.
+    with store.connect(DATA) as db:
+        count = db.execute("SELECT count(*) FROM scores").fetchone()[0]
+    return {"database_path": str(DATA / DATABASE), "score_count": count,
+            "source": WORKSPACE.source if DATA == WORKSPACE.directory else "Configured data folder"}
 
 
 @app.get("/api/status")
@@ -364,18 +380,15 @@ def source_image(db, sid, region):
 
 @app.post("/api/scores/{sid}/recognize")
 def recognize(sid: str, body: ScanRegion):
-    from .voices import bar_meters
+    from .voices import scan_voice_context
     with store.connect(DATA) as db:
         image = source_image(db, sid, body).crop(tuple(body.box))
         document = json.loads(store.current(db, sid)["document"])
-        meters = bar_meters(document)
         targets = body.measure_ids or [document["measures"][0]["id"]]
-        if any(mid not in meters for mid in targets):
+        ids = {bar["id"] for bar in document["measures"]}
+        if any(mid not in ids for mid in targets):
             raise HTTPException(422, "A selected scan target no longer exists.")
-        from .clefs import bar_clefs
-        clefs = bar_clefs(document)
-        target_clefs = {clefs[mid] for mid in targets}
-        selected_meters = [meters[mid] for mid in targets]
+        selected_meters, target_clefs = scan_voice_context(document, targets, body.follow_voice)
         capacities = [m["beats"] * 16 // m["beat_type"] for m in selected_meters]
     from .mark_reviews import mark_checkpoint
     mark_path = mark_checkpoint(DATA)
@@ -394,7 +407,7 @@ def recognize(sid: str, body: ScanRegion):
             warnings.append("Staff-mark model unavailable. Only the melody was requested.")
         if not melody_ready:
             warnings.append("Mark suggestions only. Install requirements-ml.txt and a melody checkpoint to read notes.")
-        elif len(target_clefs) > 1:
+        elif not body.follow_voice and len(set(target_clefs)) > 1:
             warnings.append("Scan each clef separately for note suggestions.")
         else:
             import torch
@@ -406,12 +419,21 @@ def recognize(sid: str, body: ScanRegion):
                 version = checkpoint_version(stream)
                 stream.seek(0)
                 model = load_model(stream)
-            clef = next(iter(target_clefs))
+            clef = target_clefs[0]
             result = scan_with_model(image, model, capacities[0], capacities[1:], clef=clef, marks=marks)
+            if body.follow_voice:
+                # Only clef changes reached by this crop matter. Pitch decoding uses one clef per crop.
+                count = max(1, len(result["bars"]))
+                if any(c != clef for c in target_clefs[:count]):
+                    warnings.append("This passage crosses a clef change in the selected voice. Scan each side separately.")
+                    result.update(bars=[], tokens=[], observed_tokens=[], event_centers=[])
             if clef != "treble":
                 warnings.append(f"{clef.title()} pitches use a staff-position conversion. Check their pitches and accidentals.")
             if any(mark["kind"] == "clef" and mark["value"] != clef for mark in marks):
                 warnings.append("The suggested clef differs from the score. Apply the correct clef, then scan again for pitches.")
+    # The decoder can look ahead across the whole score. Send only meters covered by this crop.
+    if body.follow_voice:
+        selected_meters = selected_meters[:max(1, len(result["bars"]))]
     return {**result, "model": version, "meters": selected_meters, "marks": marks, "warnings": warnings}
 
 

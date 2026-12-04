@@ -107,6 +107,26 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(imported.status_code, 200, imported.text)
         self.assertEqual(imported.json()["score"]["measures"][0]["tokens"][0], "F4:q")
 
+    @unittest.skipUnless(find_spec("torch"), "Install requirements-ml.txt to scan.")
+    def test_follow_empty_voice_fits_later_meters_without_using_the_upper_clef(self):
+        page, doc = self.upload(), self.score["score"]
+        doc["measures"] = [{"id":"a","tokens":["C4:w"]}, {"id":"v2","voice":2,"startWith":"a","clef":"bass","tokens":[]},
+                           {"id":"b","tokens":["D4:h."],"meter":{"beats":3,"beat_type":4}},
+                           {"id":"c","tokens":[]}, {"id":"v2c","voice":2,"startWith":"c","clef":"tenor","tokens":[]}]
+        self.save_doc(doc, 1)
+        body = {"page_id":page["id"], "box":[0,0,380,100], "measure_ids":["v2"], "follow_voice":True}
+        events = ["E4:q"]*4 + ["|"] + ["E4:q"]*3 + ["|"]
+        # A later clef change matters only if the decoded scan actually reaches it.
+        with patch("scanner.infer.read_symbols", side_effect=[events, events + ["E4:h", "|"]]):
+            result = self.client.post(self.url+"/recognize", json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            scan = result.json()
+            self.assertEqual([m["beats"] for m in scan["meters"]], [4,3])
+            self.assertEqual([b["tokens"] for b in scan["bars"]], [["G2:q"]*4,["G2:q"]*3])
+            across = self.client.post(self.url+"/recognize", json=body).json()
+            self.assertEqual(across["tokens"], [])
+            self.assertTrue(any("clef change" in message for message in across["warnings"]))
+
     def test_page_crop_verification_reorder_and_replace(self):
         first, second = self.upload(), self.upload()
         self.assertEqual(self.client.get(first["url"]).headers["content-type"], "image/png")

@@ -50,3 +50,7 @@ progress { display: block; width: 100%; height: 7px; accent-color: var(--teal); 
   .return-link { font-size: 11px; }
   .candidate { flex-wrap: wrap; }
 }
+#workspace-recovery { margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; scroll-margin-top: 20px; }
+#workspace-recovery summary { cursor: pointer; color: var(--teal); font-weight: 600; }
+#workspace-recovery p { margin: 10px 0 5px; }
+#workspace-recovery > code { display: block; padding: 6px; background: var(--accent-bg); user-select: all; }

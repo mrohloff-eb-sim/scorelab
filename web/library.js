@@ -79,6 +79,10 @@ export function createScoreLibrary({request, modal, guard, notice, openScore, de
     list.replaceChildren();
     byId('rename-folder').hidden = !folders.some(folder => folder.id === filter.value);
     const visible = visibleScores(entries,filter.value,search.value);
+    // Let a musician recover the complete list without clearing two independent filters by hand.
+    const reset = byId('clear-library-filter');
+    reset.hidden = !filter.value && !search.value;
+    reset.textContent = 'Show all scores (' + entries.length + ')';
     if (!visible.length && (entries.length || filter.value || search.value)) {
       const empty = document.createElement('p');
       empty.className = 'library-empty';
@@ -112,6 +116,12 @@ export function createScoreLibrary({request, modal, guard, notice, openScore, de
 
   filter.onchange = render;
   search.oninput = render;
+  byId('clear-library-filter').onclick = () => {
+    filter.value = ALL;
+    search.value = '';
+    render();
+    search.focus();
+  };
   byId('new-folder').onclick = () => guard(() => editFolder(null));
   byId('rename-folder').onclick = () => guard(() => editFolder(folders.find(folder => folder.id === filter.value)));
   return {

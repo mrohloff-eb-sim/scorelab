@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f5f0">
-  <title>Scanner training · ScoreLab</title>
+  <title>Admin settings · ScoreLab</title>
   <link rel="icon" type="image/svg+xml" href="/mark.svg">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/admin/admin.css">
@@ -19,7 +19,7 @@
     <a class="return-link" href="/">Back to score editor <span aria-hidden="true">↗</span></a>
   </header>
   <main class="training">
-    <h1>Scanner training</h1>
+    <h1>Library and scanner settings</h1>
     <div id="request-error" class="message error" role="alert" hidden></div>
 
     <div class="settings-grid">
@@ -40,11 +40,23 @@
       <section class="card workspace" aria-labelledby="model-title">
         <h2 id="model-title">Workspace</h2>
         <dl class="facts">
+          <div><dt>Saved scores</dt><dd id="workspace-scores">—</dd></div>
+          <div><dt>Database</dt><dd><code id="workspace-database">Loading…</code></dd></div>
+          <div><dt>Location chosen by</dt><dd id="workspace-source">—</dd></div>
           <div><dt>Scanner in use</dt><dd id="model-name">Loading…</dd></div>
           <div id="model-version-row" hidden><dt>Version</dt><dd><code id="model-version"></code></dd></div>
           <div><dt>Contributed region reviews</dt><dd id="review-count">—</dd></div>
           <div id="review-coverage-row" hidden><dt>Distinct mapped bars</dt><dd id="review-coverage"></dd></div>
         </dl>
+        <details id="workspace-recovery">
+          <summary>Find older scores</summary>
+          <p>After an update, ScoreLab may open a different database. Look for <code>data/scorelab.sqlite</code> in your previous ScoreLab folder or backup.</p>
+          <p>From the updated ScoreLab folder, this command lists nearby workspaces and their score counts.</p>
+          <code>python -m app.workspace list</code>
+          <p>Stop the server. Replace the example path with the folder containing your old database, then run this command and restart ScoreLab.</p>
+          <code>python -m app.workspace use "path/to/old/data"</code>
+          <p>If your launch command sets <code>SCORELAB_DATA</code>, point it to your old data folder or clear it to use the saved selection.</p>
+        </details>
         <p>Each region supplies one labeled image and can cover several bars. Overlapping regions count each mapped bar once per score and voice.</p>
         <p id="model-pin" hidden><code>SCORELAB_MODEL</code> controls the scanner path. Clear it and restart ScoreLab to activate a local candidate.</p>
       </section>

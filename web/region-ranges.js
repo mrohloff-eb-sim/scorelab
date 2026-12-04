@@ -1,7 +1,9 @@
 import {expressionBoundaries} from './expression.js';
 import {durationTicks as lengths, eventPattern} from './durations.js';
 import {dropSpansForMeasures, spliceTokens} from './music-edits.js';
-import {insertSlot, voiceGroups} from './voices.js';
+import {addVoice, freshId, insertSlot, voiceGroups} from './voices.js';
+import {barClefs} from './clefs.js';
+import {staffForVoice} from './staff-groups.js';
 
 // Positions on the server's timeline count sixteenths from the start of the logical bar.
 export function boundaries(bar) {
@@ -12,36 +14,87 @@ export function wholeBar(bar) {
   return {measure_id:bar.id, start:0, end:boundaries(bar).at(-1)};
 }
 
-export function applyScan(score, measureId, result, targets=[measureId]) {
-  if (!result.bars.length) throw Error('The scanner returned no notes.');
-  const existing = targets.map(id => score.measures.find(b => b.id === id));
-  if (targets[0] !== measureId || existing.some(b => !b)) {
-    throw Error('A mapped bar was removed. Select the passage again.');
-  }
+// A scan walks musical starts, not the flat list of primary and secondary bars.
+// Only explicitly selected bars authorize replacement of written or source-linked material.
+export function planScanTargets(score, measureId, result, targets=[measureId], protectedIds=new Set()) {
+  if (!result.bars?.length) throw Error('The scanner returned no notes.');
   const groups = voiceGroups(score);
-  const meters = new Map(groups.flatMap(group => group.bars.map(bar => [bar.id, group.meter])));
-  for (let i=0; i<result.bars.length; i++) {
-    const target = existing[Math.min(i, existing.length-1)];
-    const meter = meters.get(target.id), fitted = result.meters?.[Math.min(i, result.meters.length-1)];
+  const first = groups.findIndex(g => g.bars.some(bar => bar.id === measureId));
+  if (first < 0 || targets[0] !== measureId) throw Error('A mapped bar was removed. Select the passage again.');
+  const voice = groups[first].bars.find(bar => bar.id === measureId).voice ?? 1;
+  const laneAt = group => group?.bars.find(bar => (bar.voice ?? 1) === voice);
+  if (!targets.every((id,i) => laneAt(groups[first+i])?.id === id)) {
+    throw Error('Select consecutive whole bars in one voice to replace a passage.');
+  }
+  const clefs = barClefs(score), startingClef = clefs.get(measureId);
+  const staff = staffForVoice(score,voice);
+  const tiedAcrossBars = new Set((score.spans || []).filter(span =>
+    span.kind === 'tie' && span.start.measureId !== span.end.measureId).map(span=>span.start.measureId));
+  const slots = result.bars.map((batch,i) => {
+    const group = groups[first+i], bar = laneAt(group), number = first+i+1;
+    const meter = (group || groups.at(-1)).meter;
+    const fitted = result.meters?.[Math.min(i, result.meters.length-1)];
     if (fitted ? meter.beats !== fitted.beats || meter.beat_type !== fitted.beat_type
                : meter.beats * 16 / meter.beat_type !== result.bar_ticks) {
       throw Error('The score meter changed. Scan this region again.');
     }
-  }
-  let bar = existing[0];
-  let previous;
-  return result.bars.map((batch, i) => {
-    bar = existing[i] || insertSlot(score, bar, batch.tokens.slice());
-    if (bar.tokens.join(' ') !== batch.tokens.join(' ')) {
-      dropSpansForMeasures(score, [bar.id]);
-      bar.tokens = batch.tokens.slice();
+    const sibling = group?.bars.find(other => staffForVoice(score,other.voice ?? 1) === staff);
+    if (sibling && clefs.get(sibling.id) !== startingClef) {
+      throw Error('Voice '+voice+' changes clef at bar '+number+'. Scan each clef separately.');
     }
+    if (bar && i >= targets.length) {
+      const written = ['tokens','chords','fermatas','tempos','tuplets','noteheads','lyrics'].some(key=>bar[key]?.length);
+      if (written || protectedIds.has(bar.id)) {
+        throw Error('Bar '+number+' in voice '+voice+' already has music or a source mapping. Map the bars you want to replace, or choose another starting bar.');
+      }
+    }
+    // A continuation is shared with the other voices. A newly placed note must
+    // respect its boundary so editor cleanup never removes another staff's line break.
+    const sameNotes = bar && bar.tokens.join(' ') === batch.tokens.join(' ');
+    const ticks = boundaries(sameNotes ? bar : batch), end = ticks.at(-1);
+    if (group?.primary.systemBreaks?.some(cut => cut < end && !ticks.includes(cut))) {
+      throw Error('A scanned note crosses the existing line break in bar '+number+'. Adjust the passage before applying it.');
+    }
+    // Extending the common clock can open a gap in a different voice's existing tie.
+    if (group?.bars.some(other => other !== bar && tiedAcrossBars.has(other.id) && end > boundaries(other).at(-1))) {
+      throw Error('This scan would break a tie in another voice after bar '+number+'. Check the scanned bar durations.');
+    }
+    if (result.bars[i+1]?.tie_in?.includes(0) && group?.bars.some(other => other !== bar && boundaries(other).at(-1) > end)) {
+      throw Error('The scanned tie would cross a silent gap after bar '+number+'. Check the pickup and destination bars.');
+    }
+    return {number, group, bar};
+  });
+  return {voice, firstNumber:first+1, lastNumber:first+slots.length, slots,
+    appended:slots.filter(s=>!s.group).length, addedLanes:slots.filter(s=>s.group && !s.bar).length,
+    reused:slots.filter(s=>s.bar).length};
+}
+
+export function applyScan(score, measureId, result, targets=[measureId], protectedIds=new Set()) {
+  // Resolve every destination first, so a conflict late in the scan has no side effects.
+  const plan = planScanTargets(score, measureId, result, targets, protectedIds);
+  const replaced = plan.slots.filter(({bar}, i) => bar && bar.tokens.length &&
+    bar.tokens.join(' ') !== result.bars[i].tokens.join(' ')).map(slot=>slot.bar.id);
+  if (replaced.length) dropSpansForMeasures(score, replaced);
+  let previousBar, previousNote;
+  return result.bars.map((batch, i) => {
+    const slot = plan.slots[i];
+    let bar = slot.bar;
+    if (!bar) {
+      bar = slot.group ? addVoice(score, slot.group.primary.id, {id:freshId(), tokens:[]}, plan.voice)
+                       : insertSlot(score, previousBar);
+    }
+    bar.tokens = batch.tokens.slice();
     const ties = new Set(batch.tie_in);
     bar.tokens.forEach((token, index) => {
       const end = {measureId:bar.id, index};
-      if (ties.has(index)) (score.spans ??= []).push({kind:'tie', start:previous, end});
-      previous = end;
+      if (ties.has(index) && previousNote && !score.spans?.some(span => span.kind==='tie' &&
+          span.start.measureId===previousNote.measureId && span.start.index===previousNote.index &&
+          span.end.measureId===bar.id && span.end.index===index)) {
+        (score.spans ??= []).push({kind:'tie', start:previousNote, end});
+      }
+      previousNote = end;
     });
+    previousBar = bar;
     return {...wholeBar(bar), barline:batch.barline};
   });
 }
@@ -88,16 +141,16 @@ function voiceRuns(score) {
 
 export function wholeScanTargets(score, ranges) {
   if (!ranges.length) return [];
-  for (const run of voiceRuns(score)) {
-    const first = run.findIndex(bar => bar.id === ranges[0].measure_id);
-    if (first < 0) continue;
-    const whole = ranges.every((r,i) => {
-      const bar = run[first+i];
-      return bar?.id === r.measure_id && r.start === 0 && r.end === wholeBar(bar).end;
-    });
-    if (whole) return ranges.map(r => r.measure_id);
-  }
-  return [];
+  // A shorter or silent voice still owns a whole editable bar at this shared start.
+  const groups = voiceGroups(score);
+  const first = groups.findIndex(g => g.bars.some(bar=>bar.id === ranges[0].measure_id));
+  if (first < 0) return [];
+  const voice = groups[first].bars.find(bar=>bar.id === ranges[0].measure_id).voice ?? 1;
+  const whole = ranges.every((r,i) => {
+    const bar = groups[first+i]?.bars.find(bar=>(bar.voice ?? 1) === voice);
+    return bar?.id === r.measure_id && r.start === 0 && r.end === wholeBar(bar).end;
+  });
+  return whole ? ranges.map(r => r.measure_id) : [];
 }
 
 export function describeRange(score, range, index = sourceBarIndex(score)) {

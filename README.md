@@ -18,6 +18,25 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Open **http://127.0.0.1:8000** in a modern browser. For a smaller CPU-only PyTorch installation on Linux or Windows, install `torch==2.8.0` from the official CPU wheel index before installing the requirements. The editor, MusicXML interchange and feedback collection can also run with only `requirements.txt`. The melody reader and its trainer require PyTorch. The staff-mark reader and its trainer run with the base installation. The frontend is served locally, with no npm build or cloud account.
 
+## Open scores from an earlier installation
+
+Version 0.8 and earlier normally stored your library in `data/scorelab.sqlite` inside the installation folder. Extracting a new copy into another directory could start a second library. In the editor, choose **All scores** and clear the search box. Click **Find older scores** to see the database currently open and its unfiltered score count.
+
+To reconnect an existing library, stop ScoreLab. From the updated project directory, with your Python environment active, run:
+
+```bash
+# Show nearby ScoreLab libraries and how many scores each contains.
+python -m app.workspace list
+
+# Replace the quoted path with your old data folder or its scorelab.sqlite file.
+python -m app.workspace use "/path/to/old/scorelab/data"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+If the list misses your installation, use `python -m app.workspace list --root "/path/to/your/releases"` or give `use` the exact database path. The selection is remembered across releases and opens the folder in place. If you plan to remove the old installation, copy its whole data directory to a permanent folder while the server is stopped and select that copy. Opening the old library leaves scores written in another library in that other directory. To switch back, run `use` with its path and restart. Keep both directories if you have edited scores in both. If the startup command sets `SCORELAB_DATA`, that setting takes precedence. Point it to the intended folder or remove it to use the remembered choice.
+
+Back up the **whole data directory** with the server stopped. It includes the score database, source pages, feedback and locally trained models. Fresh installations use a per-user data location. Run `python -m app.workspace show` to see which workspace the current launch settings select. Examples below that use `data/` refer to that workspace.
+
 ## Set up a quartet and organize the library
 
 In **Library**, choose **+**, then **Four linked voices · three staves (1 / 2 / 3+4)**. To use the arrangement in an existing score, select it under **Staff layout**. Choose **Artist & voice names** to enter credits and part names. Select the lower staff’s voice in **Editing voice** before writing there. Use **Lyric** on a selected note to place a syllable underneath it.
@@ -47,9 +66,9 @@ Keep the music in one editor bar. Draw a separate rectangle around each printed 
 
 Intervals include the start and exclude the end. One tick is a sixteenth note. If the second rectangle continues into bar 13, add bar 13 and select its last visible event. Clear **Closing barline visible** when a crop cuts off the final barline. The page rectangles can overlap to keep long slurs or stems in frame. If an extra notehead is clearly visible in both crops, include that note in both mappings so each crop has an accurate label.
 
-When you scan an unlinked region, ScoreLab compares the recognized melody and barlines with the written score. A unique exact match fills in the ranges for review. For a repeated passage, choose its occurrence under **Matching passages**. You can also set either endpoint by hand.
+When you scan into an empty voice bar, that bar anchors the import. A matching melody elsewhere in the score is available as an alternative. For a previously transcribed passage, you can review a match or choose the bar and endpoints by hand.
 
-The melody preview uses the target bar’s current clef and time signature. If the printed header differs, confirm the header, then scan again so pitches and bar durations use the corrected settings. ScoreLab reads a wide crop in overlapping image windows and fits the decoded notes to the meter. The crop can start with a pickup or finish mid-bar. Interior bars use their full duration. If a sustained note crosses a fitted boundary, its fragments are tied. The mapping records closing strokes recognized in the image. When a suggestion outgrows a mapping that covers whole bars, the inspector offers to replace those bars and insert the additional ones in the same voice. A fixed partial range keeps its original duration.
+The melody preview uses the target bar’s current clef and time signature. If the printed header differs, confirm the header, then scan again so pitches and bar durations use the corrected settings. ScoreLab reads a wide crop in overlapping image windows and fits the decoded notes to the meter. The crop can start with a pickup or finish mid-bar. Interior bars use their full duration. If a sustained note crosses a fitted boundary, its fragments are tied. The mapping records closing strokes recognized in the image. To import the next staff into voice 2, click its first empty bar, select the staff in the original, scan, and apply the suggestion. The import fills consecutive bar positions in that voice. Empty bars retain their IDs, and a missing voice gets a bar at the existing shared start. New bar positions are appended only when the scan runs past the end of the score. If an occupied bar blocks the passage, choose the intended ranges before replacing it. A fixed partial range keeps its written duration.
 
 Select a saved region to highlight its notes, or select a note to find its source regions. **Save as draft** keeps unfinished work. Editing the mapped notes or their intersecting markings flags the region for review and withdraws its contribution. You can redraw the box, change the ranges, or remove just that mapping. On upgrade, earlier whole-bar links are imported. When the old data has no explicit crop identity, consecutive bars with identical page coordinates are grouped.
 
@@ -162,4 +181,4 @@ The comparison holds the optimizer budget and real validation set constant, pres
 | `models/`, `examples/` | Released checkpoint, evaluation report and a test staff |
 | `tests/` | Regression tests for the API, notation, review data and research tooling |
 
-Run `python -m unittest discover -s tests -v` from the project root. With Node.js available, `node --test tests/*.mjs` checks score editing, playback and region selection. `SCORELAB_DATA` selects another storage location. Its default is the checkout's `data/` directory. To upgrade an existing installation, point the new version at your existing data directory. Back up this directory to keep original uploads, score revisions, and training examples together.
+Run `python -m unittest discover -s tests -v` from the project root. With Node.js available, `node --test tests/*.mjs` checks score editing, playback and region selection. `SCORELAB_DATA` selects another storage location. See **Open scores from an earlier installation** above for library selection and backups.
