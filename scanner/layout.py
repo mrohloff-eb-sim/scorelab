@@ -126,6 +126,34 @@ def _map_box(box, angle, small_size, original_size):
             min(height,math.ceil(max(y for _,y in corners)))]
 
 
+def _annotation_top(ink, left, right, staff_top, gap, neighbor_limit):
+    """Include a nearby chord row, including lettering above a fret diagram."""
+    baseline = max(neighbor_limit, staff_top - 3.2*gap)
+    top = max(0, math.ceil(neighbor_limit), math.floor(staff_top - 10.2*gap))
+    end = max(top, min(len(ink), math.ceil(baseline + .85*gap)))
+    columns = ink[top:end, max(0, int(left)):min(ink.shape[1], math.ceil(right))]
+    if not columns.size:
+        return baseline
+    # Look for rows of compact ink. Bridge short gaps within letters and stop
+    # before unrelated headings or lyrics beyond the midpoint to another staff.
+    active = columns.sum(axis=1) >= max(2, round(.29*gap))
+    ys = np.flatnonzero(active)
+    if not len(ys):
+        return baseline
+    bands = np.split(ys, np.flatnonzero(np.diff(ys) > max(1, .28*gap))+1)
+    chosen = baseline
+    for band in reversed(bands):
+        start, stop = top+int(band[0]), top+int(band[-1])+1
+        if start >= chosen:
+            continue
+        if chosen-stop > 2.85*gap or stop-start > 4.6*gap:
+            break
+        if stop-start < .38*gap:
+            continue
+        chosen = start
+    return max(neighbor_limit, chosen-.32*gap) if chosen < baseline else baseline
+
+
 def detect_staffs(image: Image.Image) -> list[list[int]]:
     """Locate single-column five-line staffs, returning top-to-bottom [x0,y0,x1,y1].
 
@@ -165,6 +193,7 @@ def detect_staffs(image: Image.Image) -> list[list[int]]:
         upper = (groups[i-1][1][-1]+rows[0])/2 if i else 0
         lower = (rows[-1]+groups[i+1][1][0])/2 if i+1 < len(groups) else h
         # Match the amount of surrounding paper in our training crops when space permits.
-        box = (x0, max(upper, rows[0]-3.2*g), x1, min(lower, rows[-1]+3.7*g+1))
+        y0 = _annotation_top(ink,x0,x1,rows[0],g,upper)
+        box = (x0, y0, x1, min(lower, rows[-1]+3.7*g+1))
         result.append(_map_box(box, angle, gray.size, image.size))
     return result

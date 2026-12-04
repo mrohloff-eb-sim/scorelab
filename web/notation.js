@@ -118,6 +118,7 @@
 
 // Engraved outlines are embedded so the notation works offline on any platform.
 const GLYPHS = {
+  cClef: "M226 0V1000H263V510Q281 519 301 546Q321 573 339 608.5Q357 644 370 679.5Q383 715 386 742Q396 673 427 633.5Q458 594 503 594Q548 594 570 631Q593 668 593 775Q593 818 590.5 848.5Q588 879 582 898Q569 942 541 960.5Q513 979 470 979Q447 979 434 969.5Q421 960 421 951Q421 944 428 934Q435 924 443 914Q460 894 460 877Q460 853 442.5 833.5Q425 814 392 814Q362 814 342.5 835.5Q323 857 323 887Q323 924 347.5 952Q372 980 411.5 996Q451 1012 497 1012Q561 1012 612 982Q663 952 693.5 899Q724 846 724 777Q724 734 714.5 698Q705 662 685 633Q658 595 616 573.5Q574 552 527 552Q505 552 481.5 557.5Q458 563 437 574L390 500L437 426Q460 435 484 440Q508 445 532 445Q587 445 630.5 414Q674 383 699 332Q724 281 724 219Q724 157 694 104.5Q664 52 613 21Q562 -10 497 -10Q413 -10 368 23.5Q323 57 323 115Q323 145 342.5 166.5Q362 188 392 188Q425 188 442.5 168.5Q460 149 460 125Q460 106 443 88Q434 78 427.5 69Q421 60 421 52Q421 40 434 31.5Q447 23 470 23Q532 23 563.5 68.5Q595 114 595 219Q595 311 574 358.5Q553 406 503 406Q457 406 427 367Q397 328 388 260Q379 309 360 355Q341 401 316 437Q291 473 263 492V0ZM50 0V1000H167V0Z",
   clef: "M314 801Q300 854 291 906Q282 958 282 1012Q282 1059 288.5 1100.5Q295 1142 307 1177Q320 1217 341 1252.5Q362 1288 385.5 1311Q409 1334 427 1334Q451 1334 493 1249Q514 1206 524 1156Q534 1106 534 1049Q534 978 515 907.5Q496 837 459.5 775Q423 713 372 666L407 498Q422 500 432 501Q442 502 447 502Q508 502 556 467.5Q604 433 632.5 377Q661 321 661 254Q661 177 621.5 115.5Q582 54 503 25Q508 8 532 -117Q538 -147 541 -164.5Q544 -182 545 -195Q546 -208 546 -225Q546 -275 521.5 -314.5Q497 -354 455.5 -376Q414 -398 363 -398Q311 -398 271 -378.5Q231 -359 208 -324.5Q185 -290 185 -245Q185 -197 211.5 -165Q238 -133 287 -133Q329 -133 355.5 -163.5Q382 -194 382 -236Q382 -272 357 -299Q332 -326 292 -326H282Q308 -365 364 -365Q433 -365 472 -320Q511 -275 511 -205Q511 -188 507 -159.5Q503 -131 493 -91Q483 -51 477.5 -25Q472 1 470 12Q436 2 390 2Q304 2 222 52Q142 102 96 184Q50 266 50 361Q50 451 91 530Q132 609 192.5 675Q253 741 314 801ZM341 826Q364 838 390 870.5Q416 903 440 945Q464 987 479 1029.5Q494 1072 494 1106Q494 1142 483 1163Q472 1184 445 1184Q421 1184 398.5 1162Q376 1140 358.5 1103.5Q341 1067 331 1022Q321 977 321 930Q321 898 327.5 872Q334 846 341 826ZM398 379Q371 373 347 353.5Q323 334 308.5 306.5Q294 279 294 248Q294 223 307 196.5Q320 170 339 154Q352 142 365 136Q380 129 380 123Q380 120 370 117Q332 126 301.5 151Q271 176 253.5 211.5Q236 247 236 287Q236 330 253.5 370Q271 410 302.5 442Q334 474 374 490L345 641Q229 547 174.5 456.5Q120 366 120 277Q120 212 154 156Q188 100 247 65.5Q306 31 380 31Q400 31 420.5 35Q441 39 464 45ZM495 55Q593 97 593 227Q593 270 571 305.5Q549 341 512 362Q475 383 429 383Z",
   quarterRest: "M147 878 307 683Q257 624 230 581Q203 538 203 494Q203 457 227 416.5Q251 376 303 314L287 292Q243 320 205 320Q177 320 163 301.5Q149 283 149 257Q149 225 162.5 196.5Q176 168 199 142L186 123Q117 173 84 214Q51 255 51 303Q51 346 78 366Q105 386 143 386Q173 386 221 363V365L67 570Q168 659 168 736Q168 797 104 878Z",
   eighthRest: "M155 269 251 609Q230 590 203.5 582Q177 574 151 574Q108 574 79 597Q50 620 50 663Q50 691 70 710.5Q90 730 121 730Q150 730 168.5 711.5Q187 693 187 662Q187 640 177 623Q177 617 189 617Q244 617 294 703H312L191 269Z",
@@ -134,6 +135,7 @@ const GLYPHS = {
 
 import { durationTicks, eventPattern } from './durations.js';
 import { voiceGroups } from "./voices.js";
+import {physicalStaves, voiceLabel} from "./staff-groups.js";
 
 import {packSystems} from "./layout-edits.js";
 import {barClefs, bottomStep} from "./clefs.js";
@@ -183,12 +185,45 @@ function signatureAccidentals(fifths) {
   return Object.fromEntries(letters.slice(0, Math.abs(fifths)).map(pitch => [pitch[0], fifths >= 0 ? "#" : "b"]));
 }
 
+// Measure underlay in the same font used on the page. Headless layout tests use a conservative fallback.
+const underlayFont = '13px Georgia, serif';
+let textContext;
+function textWidth(text, font) {
+  textContext ??= document.createElement?.('canvas').getContext('2d');
+  if (!textContext) return Array.from(text).length * 8;
+  textContext.font = font;
+  return textContext.measureText(text).width;
+}
+
+function lyricLayout(text) {
+  // Long comments wrap into their own underlay lane. Short sung syllables stay on one line.
+  const lines = [];
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const previous = lines.at(-1), joined = previous && previous + ' ' + word;
+    if (joined && textWidth(joined, underlayFont) <= 144) lines[lines.length-1] = joined;
+    else {
+      let chunk = '';
+      for (const char of word) {
+        if (chunk && textWidth(chunk + char, underlayFont) > 144) {lines.push(chunk);chunk = '';}
+        chunk += char;
+      }
+      lines.push(chunk);
+    }
+  }
+  return {lines, width: Math.max(0, ...lines.map(line => textWidth(line, underlayFont)))};
+}
+
 function measureLayout(measure, fifths, clef) {
   const localAccidentals = {};
   const key = signatureAccidentals(fifths);
   const chords = [...(measure.chords || [])].sort((a, b) => a.at - b.at);
   const entries = [];
   const boundaries = expressionBoundaries(measure);
+  const lyrics = new Map((measure.lyrics || []).map(mark => {
+    // Imported MusicXML often stores the syllable separator separately from the written text.
+    const connecting=['begin','middle'].includes(mark.syllabic) && !/[-‐‑]$/.test(mark.text);
+    return [mark.index,lyricLayout(mark.text+(connecting ? '‐' : ''))];
+  }));
   for (const [index, raw] of measure.tokens.entries()) {
     const token = parseToken(raw);
     if (!token) continue;
@@ -201,7 +236,7 @@ function measureLayout(measure, fifths, clef) {
       return {...head,y:noteY(0,head.step,clef),showAccidental};
     }) : [];
     const y = token.step === null ? -20 : heads[0].y;
-    entries.push({ ...token, index, at: boundaries[index], y, heads, showAccidental:heads.some(head=>head.showAccidental) });
+    entries.push({ ...token, index, at: boundaries[index], y, heads, lyric:lyrics.get(index), showAccidental:heads.some(head=>head.showAccidental) });
   }
   return { id: measure.id, voice: measure.voice || 1, clef, entries, chords, expression:measure };
 }
@@ -211,6 +246,7 @@ function groupColumns(group, score, ordinal, clefs, clefStates) {
   // Accidentals and event indices belong to the whole musical bar. Only the ink
   // and its hit boxes are divided between the printed lines.
   const members = group.bars.map(bar => measureLayout(bar, score.fifths || 0, clefs.get(bar.id)));
+  applySharedAccidentals(score,members);
   const edges = [0, ...(group.primary.systemBreaks || []), barTicks];
   const cursors = members.map(() => ({ note: 0, chord: 0 }));
   return edges.slice(1).map((end, i) => {
@@ -225,7 +261,7 @@ function groupColumns(group, score, ordinal, clefs, clefStates) {
         upper = Math.min(upper, y - (y > -20 ? 35 : 8));
         lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
       }
-      return { id: bar.id, voice: bar.voice, clef:bar.clef, allEntries: bar.entries, firstIndex, entries,
+      return { id: bar.id, voice: bar.voice, clef:bar.clef, allEntries: bar.entries, accidentals:bar.accidentals, firstIndex, entries,
         chords: bar.chords.slice(firstChord, cursor.chord), expression:bar.expression, upper, lower };
     });
     const printedMeter = ordinal > 1 && start === 0 ? group.primary.meter : null;
@@ -244,14 +280,48 @@ function groupColumns(group, score, ordinal, clefs, clefStates) {
   });
 }
 
+function applySharedAccidentals(score, members) {
+  const signature=signatureAccidentals(score.fifths || 0);
+  for (const voices of physicalStaves(score,members.map(bar=>bar.voice))) {
+    if (voices.length<2) continue;
+    const bars=members.filter(bar=>voices.includes(bar.voice)), entriesAt=new Map(), history=new Map();
+    for (const bar of bars) {
+      bar.accidentals=history;
+      for (const entry of bar.entries) {
+        if (!entriesAt.has(entry.at)) entriesAt.set(entry.at,[]);
+        entriesAt.get(entry.at).push(entry);
+      }
+    }
+    // An accidental applies across both voices of this staff, through the end of the bar.
+    // Simultaneous conflicting spellings both print a sign and request a clarifying sign next.
+    for (const [at,entries] of [...entriesAt].sort(([a],[b])=>a-b)) {
+      const byStep=new Map();
+      for (const head of entries.flatMap(entry=>entry.heads)) {
+        if (!byStep.has(head.step)) byStep.set(head.step,[]);
+        byStep.get(head.step).push(head);
+      }
+      for (const [step,heads] of byStep) {
+        const alterations=[...new Set(heads.map(head=>head.accidental))];
+        const changes=history.get(step) || [], previous=changes.at(-1);
+        const inherited=previous ? previous.accidental : signature[heads[0].letter] || '';
+        for (const head of heads) head.showAccidental=alterations.length>1 || inherited!==head.accidental;
+        changes.push({at,accidental:alterations.length===1 ? alterations[0] : null});
+        history.set(step,changes);
+      }
+      for (const entry of entries) entry.showAccidental=entry.heads.some(head=>head.showAccidental);
+    }
+  }
+}
+
 function columnLayout(members, start, end) {
-  const notesAt = new Map(), dottedAt = new Set(), chordWidthAt = new Map();
+  const notesAt = new Map(), dottedAt = new Set(), chordWidthAt = new Map(), lyricWidthAt = new Map();
   // One shared timeline accounts for the widest accidental or harmony in any voice.
   // Clicks, offbeat chords and noteheads all use the same positions on that timeline.
   for (const bar of members) {
     for (const note of bar.entries) {
       if (note.duration.endsWith(".")) dottedAt.add(note.at);
       notesAt.set(note.at, Boolean(notesAt.get(note.at) || note.showAccidental));
+      if (note.lyric) lyricWidthAt.set(note.at, Math.max(lyricWidthAt.get(note.at) || 0, note.lyric.width));
     }
     for (const chord of bar.chords) {
       const width = Math.max(12, Array.from(chord.symbol).length * 8.5);
@@ -260,7 +330,7 @@ function columnLayout(members, start, end) {
   }
   const ticks = [...new Set([start, ...notesAt.keys(), ...chordWidthAt.keys(), end])].sort((a, b) => a - b);
   const anchors = [];
-  let center = 21, lastChordRight = 0, lastNoteRight = -30;
+  let center = 21, lastChordRight = 0, lastNoteRight = -30, lastLyricRight = 0;
   for (const at of ticks) {
     if (anchors.length) {
       const elapsed = at - anchors.at(-1).at;
@@ -268,12 +338,14 @@ function columnLayout(members, start, end) {
     }
     if (notesAt.has(at)) center = Math.max(center, lastNoteRight + 15 + (notesAt.get(at) ? 12 : 0));
     if (chordWidthAt.has(at)) center = Math.max(center, lastChordRight + 6);
+    if (lyricWidthAt.has(at)) center = Math.max(center, lastLyricRight + 15);
     if (at === start && notesAt.get(at)) center = Math.max(32, center);
     if (notesAt.has(at)) lastNoteRight = center + (dottedAt.has(at) ? 15 : 10);
     if (chordWidthAt.has(at)) lastChordRight = center + chordWidthAt.get(at);
+    if (lyricWidthAt.has(at)) lastLyricRight = center + lyricWidthAt.get(at);
     anchors.push({ at, center });
   }
-  const width = Math.max(108, center + 12, lastNoteRight + 10, lastChordRight + 5);
+  const width = Math.max(108, center + 12, lastNoteRight + 10, lastChordRight + 5, lastLyricRight + 10);
   return { voices: new Map(members.map(bar => [bar.voice, bar])), anchors, width };
 }
 
@@ -324,15 +396,14 @@ function drawFlag(parent, x, y, up, count, color) {
   }
 }
 
-function positionEntries(bar, column, baseline, shared, restOffset) {
+function positionEntries(bar, column, baseline, neighbors, layer, restOffset) {
   return bar.entries.map(note=>{
     let shift = note.step===null ? restOffset : 0;
-    if (shared && note.step===null) {
-      const others=[...column.voices.values()].filter(other=>other.voice!==bar.voice)
-        .flatMap(other=>other.entries.filter(entry=>Math.abs(entry.at-note.at)<1e-9).flatMap(entry=>entry.heads));
-      while (others.some(head=>Math.abs(head.y-(note.y+shift))<13)) shift+=bar.voice===1 ? -10 : 10;
-    }
-    return {...note,x:column.onsets.get(note.at),y:note.y+baseline+shift,restOffset:shift,
+    const others=neighbors.flatMap(other=>other.entries.filter(entry=>Math.abs(entry.at-note.at)<1e-9).flatMap(entry=>entry.heads));
+    if (note.step===null) while (others.some(head=>Math.abs(head.y-(note.y+shift))<13)) shift+=layer===0 ? -10 : 10;
+    // At seconds and unisons, separate the lower layer's notehead without changing its beat.
+    const displace=layer>0 && note.heads.some(head=>others.some(other=>Math.abs(other.step-head.step)<=1));
+    return {...note,x:column.onsets.get(note.at)+(displace ? 11 : 0),y:note.y+baseline+shift,restOffset:shift,
       heads:note.heads.map(head=>({...head,y:head.y+baseline}))};
   });
 }
@@ -431,8 +502,13 @@ function drawRepeat(parent, edge, baseline, forward, id) {
 }
 
 function drawClef(parent,x,baseline,clef) {
-  const group=shape(parent,'g',{'data-clef':clef,'aria-label':clef==='bass' ? 'Bass clef' : 'Treble clef'});
-  if (clef!=='bass') {glyph(group,'clef',x,baseline,0.04);return;}
+  const group=shape(parent,'g',{'data-clef':clef,'aria-label':clef[0].toUpperCase()+clef.slice(1)+' clef'});
+  if (clef==='treble') {glyph(group,'clef',x,baseline,0.04);return;}
+  if (clef==='alto'||clef==='tenor') {
+    // The centre of the C clef points to middle C. Its outline's centre is 500 font units high.
+    glyph(group,'cClef',x,noteY(baseline,28,clef)+20,0.04);
+    return;
+  }
   const y=baseline-30;
   shape(group,'path',{d:`M${x+4} ${y-7} C${x+20} ${y-16} ${x+27} ${y+7} ${x+7} ${y+21} Q${x+2} ${y+24} ${x-1} ${y+25} C${x+17} ${y+11} ${x+18} ${y-7} ${x+9} ${y-6} Q${x+4} ${y-5} ${x+4} ${y} Z`,fill:INK});
   shape(group,'circle',{cx:x+4,cy:y,r:3.4,fill:INK});
@@ -445,8 +521,14 @@ function drawHeader(parent, x, baseline, score, first, clef) {
   const keyPitches = (fifths >= 0 ? SHARPS : FLATS).slice(0, Math.abs(fifths));
   let pos = x + 32;
   for (const pitch of keyPitches) {
-    const step = LETTERS.indexOf(pitch[0]) + Number(pitch[1]) * 7 - (clef==='bass' ? 14 : 0);
-    accidentalGlyph(parent, fifths > 0 ? "#" : "b", pos, noteY(baseline, step, clef));
+    // In tenor clef the F and G sharps sit below middle C in a printed key signature.
+    let octave=Number(pitch[1]);
+    if (clef==='bass') octave-=2;
+    if (clef==='alto'||clef==='tenor') octave--;
+    if (clef==='tenor' && fifths>0 && ['F','G'].includes(pitch[0])) octave--;
+    const step=LETTERS.indexOf(pitch[0])+octave*7;
+    const sign=shape(parent,'g',{'data-key-signature-pitch':pitch[0]+octave});
+    accidentalGlyph(sign, fifths > 0 ? "#" : "b", pos, noteY(baseline, step, clef));
     pos += fifths > 0 ? 11 : 10;
   }
   if (first) {
@@ -543,6 +625,42 @@ function drawChords(parent, measure, active) {
   }
 }
 
+function drawUnderlay(parent, measure) {
+  for (const entry of measure.entries) {
+    if (!entry.lyric) continue;
+    const text = shape(parent, 'text', {x:entry.x-5,y:measure.lyricY,fill:INK,'font-family':'Georgia, serif',
+      'font-size':13,'data-lyric-index':entry.index,'pointer-events':'none'});
+    for (const [i, line] of entry.lyric.lines.entries()) {
+      shape(text, 'tspan', {x:entry.x-5,dy:i ? 16 : 0}).textContent = line;
+    }
+  }
+}
+
+function drawVoiceLabel(row, editor, score, voice, bar, start, x, y, available, active) {
+  const name = voiceLabel(score, voice), font = '12px system-ui, sans-serif';
+  const label = shape(row, 'g', {'data-voice-label':voice,role:'button',tabindex:0,style:'cursor:pointer',
+    'aria-label':'Select '+name+' (voice '+voice+')','aria-pressed':active});
+  shape(label, 'title').textContent=name+' · Voice '+voice;
+  shape(label, 'rect', {x:x-available,y:y-12,width:available,height:17,fill:'transparent'});
+  const text = shape(label, 'text', {x,y,'text-anchor':'end',fill:active ? ACCENT : '#556661',
+    'font-family':'system-ui, sans-serif','font-size':12,'font-weight':active ? 650 : 500});
+  // Keep the full label accessible when an unusually long part name exceeds the gutter.
+  let visible = name;
+  if (textWidth(visible,font)>available-3) {
+    const letters = Array.from(visible);
+    while (letters.length && textWidth(letters.join('')+'…',font)>available-3) letters.pop();
+    visible = letters.join('')+'…';
+  }
+  text.textContent = visible;
+  const activate = event => {
+    event.preventDefault();event.stopPropagation();
+    editor.svg.focus({preventScroll:true});
+    editor.select?.(bar.id,-1,event,start);
+  };
+  label.addEventListener('click',activate);
+  label.addEventListener('keydown',event=>{if (event.key==='Enter'||event.key===' ') activate(event);});
+}
+
 function arcRibbon(parent, x1, y1, x2, y2, outer, direction, attributes) {
   const w = x2 - x1;
   if (w < 2) return;
@@ -568,7 +686,9 @@ function drawSpans(parent, spans, fragments, rows) {
     const end = span.kind==='tie' ? {...writtenEnd,step:start.step,y:noteY(endMeasure.baseline,start.step,endMeasure.clef)} : writtenEnd;
     // Curves generally bow away from the stems. A tie sits close to the heads;
     // a slur encompasses the intervening phrase and clears its extreme pitches.
-    const direction = (start.step + end.step) / 2 < bottomStep(startMeasure.clef) + 4 ? 1 : -1;
+    // On a shared staff, place each voice's arc on its own side of the two parts.
+    const direction = startMeasure.shared ? (startMeasure.stemUp ? -1 : 1)
+      : (start.step + end.step) / 2 < bottomStep(startMeasure.clef) + 4 ? 1 : -1;
     const endpointPadding = span.kind === "tie" ? 7 : 9;
     for (let rowIndex = startMeasure.rowIndex; rowIndex <= endMeasure.rowIndex; rowIndex++) {
       const row = rows[rowIndex].get(startMeasure.voice);
@@ -702,7 +822,11 @@ export class StaffEditor {
       return groupColumns(group,score,i+1,clefs,new Map(clefStates));
     });
     const hasSpans = Boolean(score.spans?.length);
-    const {naturalWidth,systems}=packSystems(columns,this.width,first=>headerWidth(score,first));
+    const allVoices=[...new Set(score.measures.map(bar=>bar.voice || 1))];
+    const activeVoice=score.measures.find(bar=>bar.id===selection.measureId)?.voice || 1;
+    const showNames=allVoices.length>1 || Boolean(score.voiceNames?.[1]);
+    const gutter=showNames ? Math.min(115,Math.max(...allVoices.map(voice=>textWidth(voiceLabel(score,voice),'12px system-ui, sans-serif')))+16) : 0;
+    const {naturalWidth,systems}=packSystems(columns,this.width,first=>headerWidth(score,first)+gutter);
     const systemWidth = naturalWidth - 2 * margin;
     this.svg.replaceChildren();
     this.preview = null;
@@ -715,7 +839,7 @@ export class StaffEditor {
 
     systems.forEach((system, rowIndex) => {
       const first = rowIndex === 0;
-      const header = headerWidth(score, first);
+      const header = headerWidth(score, first)+gutter;
       const total = system.reduce((sum, column) => sum + column.width, 0);
       const scale = (systemWidth - header) / total;
       let x = margin + header;
@@ -730,51 +854,71 @@ export class StaffEditor {
       const lanes = new Map();
       rows.push(lanes);
       const actualVoices = [...new Set(system.flatMap(col => [...col.voices.keys()]))].sort((a,b) => a-b);
-      const voices = score.sharedStaff ? [1] : actualVoices;
-      for (const voice of voices) {
-        const members = score.sharedStaff ? system.flatMap(col=>[...col.voices.values()]) : system.map(col => col.voices.get(voice)).filter(Boolean);
-        const high = Math.min(-55, ...members.map(m => m.upper)) - (members.some(m => m.expression?.tuplets?.length || m.expression?.fermatas?.length) ? 24 : 0);
-        const low = Math.max(18, ...members.map(m => m.lower));
-        const chordLane = this.mode === "chord" || members.some(m => m.chords.length);
-        const baseline = top - high + 14 + (chordLane ? 24 : 0) + (hasSpans ? 12 : 0);
-        const bottom = baseline + low + (hasSpans ? 15 : 0) + (members.some(m => m.expression?.tempos?.length) ? 24 : 0);
-        const clef = system[0].clefs.get(voice) || score.clef || "treble";
-        const lane = { baseline, clef, left: margin + header, right: naturalWidth - margin, measures: [] };
-        lanes.set(voice, lane);
-        if (score.sharedStaff) for (const actual of actualVoices) lanes.set(actual,lane);
-        for (let n = 0; n < 5; n++) line(row, margin, baseline - 10 * n, naturalWidth - margin, baseline - 10 * n, "#64716e", 0.85);
-        drawHeader(row, margin + 2, baseline, score, first, clef);
-        if (voices.length > 1) {
-          const label = shape(row, "text", { x: margin, y: top + 10, fill: "#64716e", "font-family": "system-ui,sans-serif", "font-size": 10, "data-voice-label": voice });
-          label.textContent = "Voice " + voice;
+      for (const staffVoices of physicalStaves(score, actualVoices)) {
+        const shared=staffVoices.length>1;
+        const members=system.flatMap(col=>staffVoices.map(voice=>col.voices.get(voice)).filter(Boolean));
+        const chordVoices=staffVoices.filter(voice => members.some(bar=>bar.voice===voice && bar.chords.length) ||
+          (this.mode==='chord' && voice===(staffVoices.includes(activeVoice) ? activeVoice : staffVoices[0])));
+        // Allocate ink and separate underlay rows for the voices actually printed on this staff.
+        let high=-55, low=18;
+        for (const bar of members) {
+          high=Math.min(high,bar.upper);low=Math.max(low,bar.lower);
+          if (shared) for (const head of bar.entries.flatMap(entry=>entry.heads)) {
+            if (bar.voice===staffVoices[0]) high=Math.min(high,head.y-34);
+            else low=Math.max(low,head.y+34);
+          }
+        }
+        if (members.some(m=>m.expression?.tuplets?.length || m.expression?.fermatas?.length)) high-=24;
+        const baseline=top-high+14+chordVoices.length*24+(hasSpans ? 12 : 0);
+        let bottom=baseline+low+(hasSpans ? 15 : 0)+(members.some(m=>m.expression?.tempos?.length) ? 24 : 0);
+        const lyricRows=new Map();
+        for (const voice of staffVoices) {
+          const height=Math.max(0,...members.filter(m=>m.voice===voice).flatMap(m=>m.entries.map(e=>e.lyric?.lines.length || 0)));
+          if (height) {lyricRows.set(voice,bottom+15);bottom+=16*height+3;}
+        }
+        const initialVoice=staffVoices.find(v=>system[0].voices.has(v)) ?? staffVoices[0];
+        const clef=system[0].clefs.get(initialVoice) || score.clef || 'treble';
+        for (let n=0;n<5;n++) {
+          const rule=line(row,margin+gutter,baseline-10*n,naturalWidth-margin,baseline-10*n,'#64716e',0.85);
+          rule.setAttribute('data-staff-voices',staffVoices.join(' '));
+        }
+        drawHeader(row,margin+gutter+2,baseline,score,first,clef);
+        for (const [layer,voice] of staffVoices.entries()) {
+          lanes.set(voice,{baseline,clef,left:margin+header,right:naturalWidth-margin,measures:[]});
+          if (showNames) {
+            const column=system.find(col=>col.voices.has(voice) && [...col.voices.values()].some(bar=>bar.id===selection.measureId)) ||
+              system.find(col=>col.voices.has(voice));
+            const y=baseline-16+18*(layer-(staffVoices.length-1)/2);
+            drawVoiceLabel(row,this,score,voice,column.voices.get(voice),column.start,margin+gutter-8,y,gutter-8,voice===activeVoice);
+          }
         }
         for (const col of system) {
-          const bars = score.sharedStaff ? [...col.voices.values()] : [col.voices.get(voice)];
+          const bars=staffVoices.map(voice=>col.voices.get(voice)).filter(Boolean);
           const last = col === columns.at(-1);
           for (const bar of bars) {
-            if (bar) {
-              const shared = score.sharedStaff && col.voices.size>1;
-              const restOffset = shared ? (bar.voice===1 ? -12 : 12) : 0;
-              const measure = { ...bar, shared, stemUp:shared ? bar.voice===1 : undefined, restOffset, ordinal: col.ordinal, columnId:col.id, x: col.x, right: col.right, top, bottom, baseline,
-                anchors: col.anchors, start: col.start, end: col.end, openEnd: col.openEnd, meter:col.meter, beatTicks: col.beatTicks, rowIndex, chordLane, chordY: top + 31,
-                entries:positionEntries(bar,col,baseline,shared,restOffset) };
-              this.drawMeasure(row, measure);
-              lane.measures.push(measure);
-              if (!fragments.has(measure.id)) {
-                fragments.set(measure.id, []);
-                this.byId.set(measure.id, measure);
-              }
-              fragments.get(measure.id).push(measure);
-              this.layout.push(measure);
-            } else {
-              // A missing voice is silent here. Display a bar rest without creating an editable bar.
-              const rest = shape(row, "rect", { x: (col.x + col.right) / 2 - 6, y: baseline - 30,
-                width: 12, height: 4, fill: "#64716e", "data-silent-voice": voice });
-              shape(rest, "title").textContent = "Voice " + voice + " silent in bar " + col.ordinal;
+            const layer=staffVoices.indexOf(bar.voice);
+            const restOffset=shared ? (layer===0 ? -12 : layer*12) : 0;
+            const chordRow=chordVoices.indexOf(bar.voice);
+            const measure = { ...bar, shared, stemUp:shared ? layer===0 : undefined, restOffset, ordinal: col.ordinal, columnId:col.id, x: col.x, right: col.right, top, bottom, baseline,
+              anchors: col.anchors, start: col.start, end: col.end, openEnd: col.openEnd, meter:col.meter, beatTicks: col.beatTicks, rowIndex, chordLane:chordRow>=0, chordY:top+31+24*Math.max(0,chordRow),
+              showOrdinal:bar===bars[0],lyricY:lyricRows.get(bar.voice),
+              entries:positionEntries(bar,col,baseline,bars.filter(other=>other!==bar),layer,restOffset) };
+            this.drawMeasure(row, measure);
+            lanes.get(bar.voice).measures.push(measure);
+            if (!fragments.has(measure.id)) {
+              fragments.set(measure.id, []);
+              this.byId.set(measure.id, measure);
             }
+            fragments.get(measure.id).push(measure);
+            this.layout.push(measure);
           }
-          if (col!==system[0] && col.clefChange && (score.sharedStaff || col.voices.get(voice)?.expression.clef)) {
-            const changed=score.sharedStaff ? col.voices.get(1)?.clef : col.voices.get(voice).clef;
+          if (!bars.length) {
+            // A missing staff is silent here; a printed whole rest doesn't create a voice bar.
+            const rest=shape(row,'rect',{x:(col.x+col.right)/2-6,y:baseline-30,width:12,height:4,fill:'#64716e','data-silent-voice':staffVoices[0]});
+            shape(rest,'title').textContent=staffVoices.map(v=>voiceLabel(score,v)).join(' / ')+' silent in bar '+col.ordinal;
+          }
+          if (col!==system[0] && col.clefChange && bars.some(bar=>bar.expression.clef)) {
+            const changed=bars[0].clef;
             const mark=shape(row,'g',{'data-clef-change':changed,'data-clef-bar':col.id});
             drawClef(mark,col.x+(col.repeatStart ? 15 : 2),baseline,changed);
           }
@@ -786,7 +930,7 @@ export class StaffEditor {
             const close = (x, width) => {
               const stroke = line(row, x, baseline - 40, x, baseline, INK, width);
               stroke.setAttribute("data-barline-for", col.id);
-              stroke.setAttribute("data-voice", voice);
+              stroke.setAttribute("data-voice", staffVoices[0]);
               stroke.setAttribute("data-fragment-start", col.start);
             };
             if (last) close(col.right - 4.5, 1);
@@ -798,8 +942,8 @@ export class StaffEditor {
       // Draw a common start line only at a musical onset. A continuation begins
       // another printed system without introducing a second barline.
       for (const col of system.filter(c => c.start === 0 && c.voices.size > 1)) {
-        const lastVoice = Math.max(...col.voices.keys());
-        const start = line(row, col.x, lanes.get(1).baseline - 40, col.x, lanes.get(lastVoice).baseline, INK, 1.45);
+        const baselines=[...col.voices.keys()].map(voice=>lanes.get(voice).baseline);
+        const start = line(row, col.x, Math.min(...baselines) - 40, col.x, Math.max(...baselines), INK, 1.45);
         start.setAttribute("data-shared-start", col.id);
         start.setAttribute("pointer-events", "none");
       }
@@ -824,13 +968,16 @@ export class StaffEditor {
     shape(m, "rect", { x: measure.x, y: measure.top, width: measure.right - measure.x,
       height: measure.bottom - measure.top, fill: barSelected ? ACCENT : "none",
       "pointer-events": measure.shared ? "none" : "all", opacity: barSelected ? 0.075 : 1 });
-    const label = shape(m, "text", { x: measure.x + 4, y: measure.top + 10, fill: chosen ? ACCENT : "#78847f",
-      "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
-    label.textContent = measure.start ? `${measure.ordinal} (cont.)` : String(measure.ordinal);
+    if (measure.showOrdinal) {
+      const label = shape(m, "text", { x: measure.x + 4, y: measure.top + 10, fill: chosen ? ACCENT : "#78847f",
+        "font-family": "system-ui,sans-serif", "font-size": 9.5, "font-weight": chosen ? 650 : 500 });
+      label.textContent = measure.start ? `${measure.ordinal} (cont.)` : String(measure.ordinal);
+    }
     const beams = prepareBeams(measure);
     for (const entry of measure.entries) drawNote(m, entry, measure, chosen && this.selection.index === entry.index, this.mode);
     for (const beam of beams) drawBeamGroup(m,beam);
     drawExpression(m, measure);
+    drawUnderlay(m,measure);
     if (measure.chordLane) drawChords(m, measure, this.mode === "chord");
   }
 
@@ -846,6 +993,11 @@ export class StaffEditor {
     const letter = LETTERS[step % 7];
     const octave = Math.floor(step / 7);
     let accidental = signatureAccidentals(this.score.fifths || 0)[letter] || "";
+    if (measure.accidentals) {
+      const at=measure.allEntries[index]?.at ?? measure.end;
+      const previous=measure.accidentals.get(step)?.filter(mark=>mark.at<at).at(-1);
+      return `${letter}${previous?.accidental ?? accidental}${octave}`;
+    }
     for (const event of measure.allEntries) {
       if (event.index >= index) break;
       for (const head of event.heads) if (head.step === step) accidental = head.accidental;
@@ -853,16 +1005,17 @@ export class StaffEditor {
     return `${letter}${accidental}${octave}`;
   }
 
-  hitTest(clientX, clientY) {
+  hitTest(clientX, clientY, targetBarId) {
     const point = this.point(clientX, clientY);
     if (!point) return null;
-    const candidates = this.layout.filter(m => point.x >= m.x && point.x <= m.right && point.y >= m.top && point.y <= m.bottom);
+    const candidates = this.layout.filter(m => (!targetBarId || m.id===targetBarId) && point.x >= m.x && point.x <= m.right && point.y >= m.top && point.y <= m.bottom);
     if (!candidates.length) return null;
     const activeVoice = this.score.measures.find(bar=>bar.id===this.selection.measureId)?.voice || 1;
     const distance = measure => {
       const slot = measure.entries.find(note=>Math.abs(note.x-point.x)<=13);
       if (!slot) return Infinity;
-      return Math.min(...(slot.heads.length ? slot.heads.map(head=>Math.abs(head.y-point.y)) : [Math.abs(slot.y-point.y)]));
+      const dy=Math.min(...(slot.heads.length ? slot.heads.map(head=>Math.abs(head.y-point.y)) : [Math.abs(slot.y-point.y)]));
+      return dy<=12 ? Math.hypot(slot.x-point.x,dy) : Infinity;
     };
     let measure = candidates.find(measure=>measure.voice===activeVoice) || candidates[0];
     if (this.mode==='select') for (const candidate of candidates) if (distance(candidate)+1<distance(measure)) measure=candidate;
@@ -880,11 +1033,12 @@ export class StaffEditor {
 
   pointerDown(event) {
     if (event.button !== 0 || !event.isPrimary) return;
-    const hit = this.hitTest(event.clientX, event.clientY);
+    // Chord marks have their own editable voice even when a different layer is active.
+    const chord = event.target.closest("[data-chord-at]");
+    const hit = this.hitTest(event.clientX, event.clientY, chord?.dataset.measureId);
     if (!hit) return;
     this.clearPreview();
     this.svg.focus({ preventScroll: true });
-    const chord = event.target.closest("[data-chord-at]");
     const measure = hit.fragment;
     const entry = measure.entries[hit.index - measure.firstIndex];
     const action = chord || this.mode === "chord" ? "chord" : this.mode;
@@ -920,7 +1074,7 @@ export class StaffEditor {
     this.marker(measure, x);
     const duration = this.entryDuration;
     if (this.mode === "rest") {
-      drawRest(this.preview, x, measure.baseline, duration, ACCENT);
+      drawRest(this.preview, x, measure.baseline+measure.restOffset, duration, ACCENT);
       return;
     }
     this.previewPitch(measure, x, hit.pitch, duration);
@@ -976,7 +1130,7 @@ export class StaffEditor {
   pointerUp(event) {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const hit = this.hitTest(event.clientX, event.clientY);
+    const hit = this.hitTest(event.clientX, event.clientY,drag.action==='chord' ? drag.measure.id : undefined);
     this.cancelDrag();
     if (drag.cancelled) return;
     if (drag.action === "chord") {

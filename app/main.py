@@ -19,15 +19,18 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import mappings, notation, score_delete, store
+from . import folders, mappings, notation, score_delete, store
+from .combine_bars import combine_router
 from .images import MAX_BYTES, MAX_PAGES, decode
 from .training_admin import training_router
+from .mark_training import router as mark_training_router
 
 BASE = Path(__file__).resolve().parents[1]
 # The default location is relative to the checkout; an environment override is useful in tests.
 DATA = Path(os.environ.get("SCORELAB_DATA", BASE / "data")).resolve()
 MODEL = Path(os.environ.get("SCORELAB_MODEL", DATA / "models" / "active.pt")).resolve()
 _demo_model = BASE / "models" / "synthetic-baseline.pt"
+_marked_melody = BASE / "models" / "marked-staff-melody.pt"
 decode_lock = Lock()
 inference_lock = Lock()
 
@@ -38,7 +41,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.8.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -57,8 +60,10 @@ async def bad_data(request, exc):
 
 
 class NewScore(BaseModel):
+    four_voice: bool = False
     title: str = Field(default="Untitled score", min_length=1, max_length=200)
     example: bool = False
+    folder_id: str | None = None
 
 
 class Edit(BaseModel):
@@ -109,6 +114,14 @@ def model_path():
     return _demo_model
 
 
+def melody_for_scan(path, marks):
+    # An explicitly selected checkpoint always owns the scan and its provenance.
+    if "SCORELAB_MODEL" in os.environ or path != _demo_model or not _marked_melody.is_file():
+        return path
+    from scanner.scan_context import prefer_marked_melody
+    return _marked_melody if prefer_marked_melody(marks) else path
+
+
 def checkpoint_version(stream):
     # Stream the checkpoint in bounded chunks; Python 3.10 supports this SHA-256 API.
     digest = hashlib.sha256()
@@ -133,7 +146,8 @@ def model_info():
 
 @app.get("/api/status")
 def status():
-    return model_info()
+    from .mark_reviews import mark_checkpoint
+    return {**model_info(), "mark_model_ready": mark_checkpoint(DATA).is_file()}
 
 
 @app.post("/api/chords/normalize")
@@ -153,22 +167,32 @@ def chord_voicings(body: ChordVoicingInput):
 @app.get("/api/scores")
 def scores():
     with store.connect(DATA) as db:
-        return [dict(row) for row in db.execute("SELECT id,title FROM scores ORDER BY rowid DESC")]
+        return folders.score_list(db)
 
 
-def initial_document(title, example=False):
+def initial_document(title, example=False, four_voice=False):
     """Build the same starting notation for a new score and the first-launch example."""
     phrases = [["C4:q","E4:q","G4:q","E4:q"], ["D4:q","F4:q","A4:h"],
                ["G4:q","E4:e","F4:e","G4:q","D4:q"], ["C4:h","R:h"]] if example else [[]]
     doc = {"title": title.strip() or "Untitled score", "fifths": 0, "beats": 4,
            "beat_type": 4, "measures": [{"id": store.new_id(), "tokens": p} for p in phrases]}
+    if four_voice:
+        # A physical staff is a display choice. Each voice still owns its events and ID.
+        doc["staffGroups"] = [[1], [2], [3, 4]]
+        measures = []
+        for primary in doc["measures"]:
+            measures.append(primary)
+            for voice in (2, 3, 4):
+                measures.append({"id": store.new_id(), "startWith": primary["id"],
+                                 "voice": voice, "tokens": []})
+        doc["measures"] = measures
     return notation.validate_score(doc)
 
 
 @app.post("/api/scores", status_code=201)
 def new_score(body: NewScore):
     with store.connect(DATA, write=True) as db:
-        return store.create(db, initial_document(body.title, body.example))
+        return store.create(db, initial_document(body.title, body.example, body.four_voice), folder_id=body.folder_id)
 
 
 @app.get("/api/scores/{sid}")
@@ -350,25 +374,45 @@ def recognize(sid: str, body: ScanRegion):
             raise HTTPException(422, "A selected scan target no longer exists.")
         from .clefs import bar_clefs
         clefs = bar_clefs(document)
-        if any(clefs[mid] == "bass" for mid in targets):
-            raise HTTPException(422, "The current scan model is trained for treble clef. Enter bass-clef notes manually.")
+        target_clefs = {clefs[mid] for mid in targets}
         selected_meters = [meters[mid] for mid in targets]
         capacities = [m["beats"] * 16 // m["beat_type"] for m in selected_meters]
+    from .mark_reviews import mark_checkpoint
+    mark_path = mark_checkpoint(DATA)
     path = model_path()
-    if not path.is_file() or find_spec("torch") is None:
-        raise HTTPException(503, "Install the machine-learning dependencies and configure a trained checkpoint to scan.")
-    # Import lazily so editing, uploads and verification work with only the base install.
-    from scanner.infer import load_model, scan_with_model
-    import torch
+    melody_ready = path.is_file() and find_spec("torch") is not None
+    if not melody_ready and not mark_path.is_file():
+        raise HTTPException(503, "Configure a melody or staff-mark checkpoint to scan.")
+    warnings, marks = [], []
+    result = {"observed_tokens": [], "tokens": [], "bars": [], "bar_ticks": capacities[0], "event_centers": []}
+    version = None
     with inference_lock:
-        torch.set_num_threads(min(4, os.cpu_count() or 1))
-        # Pin the opened file so activation in another tab cannot misattribute a prediction.
-        with path.open("rb") as stream:
-            version = checkpoint_version(stream)
-            stream.seek(0)
-            model = load_model(stream)
-        result = scan_with_model(image, model, capacities[0], capacities[1:])
-    return {**result, "model": version, "meters": selected_meters}
+        if mark_path.is_file():
+            from scanner.mark_reader import read_marks
+            marks = read_marks(image, checkpoint=mark_path)
+        else:
+            warnings.append("Staff-mark model unavailable. Only the melody was requested.")
+        if not melody_ready:
+            warnings.append("Mark suggestions only. Install requirements-ml.txt and a melody checkpoint to read notes.")
+        elif len(target_clefs) > 1:
+            warnings.append("Scan each clef separately for note suggestions.")
+        else:
+            import torch
+            from scanner.infer import load_model, scan_with_model
+            torch.set_num_threads(min(4, os.cpu_count() or 1))
+            # Pin the opened file so activation in another tab cannot misattribute a prediction.
+            path = melody_for_scan(path, marks)
+            with path.open("rb") as stream:
+                version = checkpoint_version(stream)
+                stream.seek(0)
+                model = load_model(stream)
+            clef = next(iter(target_clefs))
+            result = scan_with_model(image, model, capacities[0], capacities[1:], clef=clef, marks=marks)
+            if clef != "treble":
+                warnings.append(f"{clef.title()} pitches use a staff-position conversion. Check their pitches and accidentals.")
+            if any(mark["kind"] == "clef" and mark["value"] != clef for mark in marks):
+                warnings.append("The suggested clef differs from the score. Apply the correct clef, then scan again for pitches.")
+    return {**result, "model": version, "meters": selected_meters, "marks": marks, "warnings": warnings}
 
 
 @app.post("/api/scores/{sid}/verify")
@@ -424,7 +468,10 @@ def verify(sid: str, body: Confirmation):
 
 
 # Register JSON endpoints first so the editor's static-file mount cannot shadow them.
+app.include_router(combine_router(lambda: DATA))
 app.include_router(mappings.router(lambda: DATA))
+app.include_router(mark_training_router(lambda: DATA))
 app.include_router(score_delete.router)
+app.include_router(folders.router(lambda: DATA))
 app.include_router(training_router(lambda: DATA, model_path, lambda: MODEL, lambda: _demo_model))
 app.mount("/", StaticFiles(directory=BASE / "web", html=True), name="editor")

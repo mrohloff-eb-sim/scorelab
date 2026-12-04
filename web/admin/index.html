@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/admin/admin.css">
   <script type="module" src="/admin/admin.js"></script>
+  <script type="module" src="/admin/mark-training.js"></script>
 </head>
 <body>
   <!-- The score editor and this settings page share the same local workspace. -->
@@ -23,7 +24,7 @@
 
     <div class="settings-grid">
       <section class="card training-form" aria-labelledby="run-title">
-        <h2 id="run-title">Train the scanner</h2>
+        <h2 id="run-title">Train the melody reader</h2>
         <p id="run-description">Loading training settings…</p>
         <form id="start-form">
           <label for="epochs">Training epochs</label>
@@ -63,6 +64,14 @@
       <div class="section-head"><h2 id="candidates-title">Candidate models</h2></div>
       <p id="candidate-intro">Loading candidates…</p>
       <div id="candidates"></div>
+    </section>
+    <section class="card candidates" aria-labelledby="mark-title">
+      <h2 id="mark-title">Clefs, time signatures, chords and fermatas</h2>
+      <p>Train a staff-mark reader with generated glyphs and your checked symbol boxes. Review its held-out synthetic scores before activating it.</p>
+      <p id="mark-model-status" role="status">Loading…</p>
+      <pre id="mark-evaluation"></pre>
+      <button id="mark-start" class="btn" disabled>Train staff-mark reader</button>
+      <button id="mark-activate" class="btn" hidden>Use this candidate</button>
     </section>
     <p class="sr" id="action-result" role="status"></p>
   </main>

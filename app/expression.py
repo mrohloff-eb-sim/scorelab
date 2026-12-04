@@ -37,6 +37,8 @@ def normalize_expression(bar):
                 if start in seen:
                     raise ValueError('Duplicate performance marking on a note.')
                 seen.add(start)
+                # Preserve the digest of a reviewed region after a MusicXML round trip.
+                mark = {**mark, field: int(value) if value % 1 == 0 else value}
             ordered.append(dict(mark))
         if ordered:
             result[key] = sorted(ordered, key=lambda mark: mark.get('start', mark.get('index')))

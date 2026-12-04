@@ -68,61 +68,39 @@ def write_noteheads(measure, note, bar, index, key_alters, previous):
         measure.append(added)
 
 
-def split_staff_voices(root):
-    """Normalize a single MusicXML staff's independent voices to editable lanes."""
-    from fractions import Fraction
-    from .notation import DURATIONS, TYPE, ID_PREFIX, VOICE_PREFIX, _duration_ticks
+def _unpack_part(part, lanes, native_ids):
+    """Split a physical staff's MusicXML cursor into independent, editable lanes."""
     from base64 import urlsafe_b64encode
-    parts = root.findall('part')
-    if len(parts) != 1:
-        return root
-    part = parts[0]
-    import json
-    metadata_text = root.findtext("identification/miscellaneous/miscellaneous-field[@name='scorelab.shared-staff-bars.v1']")
-    try:
-        metadata = json.loads(metadata_text) if metadata_text else {}
-    except (ValueError, RecursionError) as exc:
-        raise ValueError('Invalid shared-staff voice identifiers.') from exc
-    if not isinstance(metadata, dict) or any(not isinstance(key, str) or not isinstance(ids, list) or len(ids) != len(part) or any(not isinstance(mid, str) for mid in ids) for key, ids in metadata.items()):
-        raise ValueError('Invalid shared-staff voice identifiers.')
-    names = list(dict.fromkeys([*(note.findtext('voice', '1') for note in part.findall('measure/note')), *metadata]))
-    if all(name.isascii() and name.isdigit() and int(name)>0 for name in names):
-        names.sort(key=int)
-    if len(names) < 2:
-        return root
-    if any(note.findtext('staff', '1') != '1' for note in part.findall('measure/note')):
-        raise ValueError('Only a single treble staff is supported for shared-staff voices.')
-    result = deepcopy(root)
-    result.remove(result.find('part'))
-    declared = result.find('part-list')
-    if declared is None or any(measure.tag != 'measure' for measure in part):
-        raise ValueError('A MusicXML part needs a part list and measures.')
-    declared.clear()
-    targets = {}
-    for number, name in enumerate(names, 1):
-        lane = int(name) if metadata else number
-        pid = VOICE_PREFIX + str(lane)
-        declaration = ET.SubElement(declared, 'score-part', {'id': pid})
-        ET.SubElement(declaration, 'part-name').text = 'Voice ' + str(number)
-        targets[name] = ET.SubElement(result, 'part', {'id': pid})
+    from fractions import Fraction
+    import re
+    from .notation import DURATIONS, TYPE, ID_PREFIX, VOICE_PREFIX, OPEN_WRAP_PREFIX, _duration_ticks, _num
+
+    targets = {name: ET.Element('part', {'id': VOICE_PREFIX + str(voice)}) for name, voice in lanes.items()}
+    first = next(iter(lanes))
     divisions = None
     for ordinal, measure in enumerate(part, 1):
+        if measure.tag != 'measure':
+            raise ValueError('A staff part must contain measures.')
         bars, clocks = {}, {}
-        for number, (name, target) in enumerate(targets.items(), 1):
-            original_id = measure.get('id', f'm{ordinal}')
-            identifier = original_id if number == 1 else f'v{number}-{original_id}'
-            encoded = urlsafe_b64encode(identifier.encode()).decode().rstrip('=')
-            xml_id = metadata[name][ordinal-1] if name in metadata else ID_PREFIX + encoded
-            bars[name] = ET.SubElement(target, 'measure', {**measure.attrib, 'id': xml_id})
+        for name, voice in lanes.items():
+            if native_ids:
+                xml_id = native_ids[name][ordinal - 1]
+            else:
+                original = measure.get('id', f'm{ordinal}')
+                identifier = original if voice == 1 else f'v{voice}-{original}'
+                xml_id = ID_PREFIX + urlsafe_b64encode(identifier.encode()).decode().rstrip('=')
+            bars[name] = ET.SubElement(targets[name], 'measure', {**measure.attrib, 'id': xml_id})
             clocks[name] = Fraction(0)
         cursor = Fraction(0)
-        previous_onset = None
-        previous_voice = None
+        active = first
+        last_note = None
+
         def fill_gap(name, end):
+            # External exporters may use cursor jumps before a voice's next onset.
             gap = end - clocks[name]
             if gap < 0:
                 raise ValueError('Overlapping notes in one voice need separate voice numbers.')
-            for duration, ticks in sorted(DURATIONS.items(), key=lambda pair: -pair[1]):
+            for dur, ticks in sorted(DURATIONS.items(), key=lambda pair: -pair[1]):
                 ticks = Fraction(ticks)
                 while gap >= ticks:
                     rest = ET.SubElement(bars[name], 'note')
@@ -130,20 +108,22 @@ def split_staff_voices(root):
                     value = ticks * divisions / 4
                     ET.SubElement(rest, 'duration').text = str(value.numerator) if value.denominator == 1 else str(float(value))
                     ET.SubElement(rest, 'voice').text = name
-                    ET.SubElement(rest, 'type').text = TYPE[duration[0]]
-                    if duration.endswith('.'):
+                    ET.SubElement(rest, 'type').text = TYPE[dur[0]]
+                    if dur.endswith('.'):
                         ET.SubElement(rest, 'dot')
                     gap -= ticks
                     clocks[name] += ticks
             if gap:
                 raise ValueError('Write explicit rests for the gaps between tuplet notes in each voice.')
+
         for item in measure:
             if item.tag == 'attributes':
                 raw = item.findtext('divisions')
                 if raw is not None:
-                    if cursor and divisions is not None and Fraction(raw) != divisions:
-                        raise ValueError('Change MusicXML divisions at a bar boundary.')
-                    divisions = Fraction(raw)
+                    value = _num(raw, 'divisions')
+                    if value <= 0 or (cursor and value != divisions):
+                        raise ValueError('Specify positive MusicXML divisions at a bar boundary.')
+                    divisions = value
                 for bar in bars.values():
                     bar.append(deepcopy(item))
             elif item.tag in ('backup', 'forward'):
@@ -153,89 +133,254 @@ def split_staff_voices(root):
                 if ticks <= 0:
                     raise ValueError('A voice cursor needs a positive duration.')
                 cursor += -ticks if item.tag == 'backup' else ticks
+                last_note = None
                 if cursor < 0:
                     raise ValueError('A MusicXML backup crossed the bar boundary.')
-                if item.tag == 'forward' and not metadata:
-                    name = item.findtext('voice') or previous_voice or names[0]
+                if item.tag == 'forward':
+                    name = item.findtext('voice') or active
+                    active = name
                     if name not in bars:
                         raise ValueError('A forward refers to an unknown voice.')
-                    fill_gap(name, cursor)
+                    if native_ids and item.find('voice') is not None:
+                        # Keep explicit export padding separate from rests the user entered.
+                        bars[name].append(deepcopy(item))
+                        clocks[name] = cursor
+                    elif not native_ids:
+                        fill_gap(name, cursor)
             elif item.tag == 'note':
                 if divisions is None:
                     raise ValueError('Specify divisions before the first note.')
                 name = item.findtext('voice', '1')
+                active = name
                 length = _duration_ticks(item, divisions)
-                chord = item.find('chord') is not None
-                if chord:
-                    if name != previous_voice or previous_onset is None:
+                if item.find('chord') is not None:
+                    if last_note != name:
                         raise ValueError('A chord must follow a note in its own voice.')
                 else:
                     fill_gap(name, cursor)
-                    previous_onset, previous_voice = cursor, name
+                    last_note = name
                     clocks[name] = cursor + length
                     cursor += length
                 bars[name].append(deepcopy(item))
             elif item.tag == 'print':
-                name = previous_voice or names[0]
-                bars[name].append(deepcopy(item))
+                name = active
+                if not cursor:
+                    name = first
+                copy = deepcopy(item)
+                if (copy.get('id') or '').startswith(OPEN_WRAP_PREFIX):
+                    copy.set('id', f'{OPEN_WRAP_PREFIX}{lanes[name]}-{ordinal}')
+                bars[name].append(copy)
             elif item.tag in ('direction', 'harmony'):
-                name = item.findtext('voice') or names[0]
+                # Harmony has no MusicXML voice child. Native harmony IDs remember
+                # which singer owns the symbol when two voices share this staff.
+                owner = re.fullmatch(r'scorelab-harmony-v([0-9]+)-[0-9]+-[0-9]+', item.get('id', ''))
+                name = owner.group(1) if owner and native_ids else item.findtext('voice') or first
                 if name not in bars:
                     raise ValueError('A direction refers to an unknown voice.')
-                # Place the direction after explicit silence, at the same musical instant.
-                fill_gap(name, cursor)
-                bars[name].append(deepcopy(item))
+                if item.tag == 'harmony' and not native_ids and clocks[name] != cursor:
+                    # An external chord may be positioned inside a held note.
+                    copy = deepcopy(item)
+                    offset = copy.find('offset')
+                    if offset is None:
+                        offset = ET.SubElement(copy, 'offset')
+                    offset.text = str(float(Fraction(offset.text or '0') + (cursor - clocks[name]) * divisions / 4))
+                    bars[name].append(copy)
+                else:
+                    fill_gap(name, cursor)
+                    bars[name].append(deepcopy(item))
             else:
                 for bar in bars.values():
                     bar.append(deepcopy(item))
-    identity = result.find('identification')
-    if identity is None:
-        identity = ET.Element('identification')
-        position = next((i for i, child in enumerate(result) if child.tag in ('defaults', 'part-list', 'part')), len(result))
-        result.insert(position, identity)
-    misc = identity.find('miscellaneous')
-    if misc is None:
-        misc = ET.SubElement(identity, 'miscellaneous')
-    ET.SubElement(misc, 'miscellaneous-field', {'name': 'scorelab.shared-staff.v1'}).text = 'true'
-    return result
+    return targets
 
 
-def merge_staff_voices(root):
-    """Export independent lanes as standard MusicXML voices using backup elements."""
-    import json
-    from fractions import Fraction
+def split_staff_voices(root):
+    """Accept a mix of one-voice and polyphonic parts, preserving native voice and bar IDs."""
+    from .ensemble import (LAYOUT_FIELD, STAFF_IDS_FIELD, add_xml_metadata, voice_key, xml_metadata)
+    from .notation import VOICE_PREFIX
     parts = root.findall('part')
-    if len(parts) < 2:
-        return
-    metadata = {part.get('id').removeprefix('scorelab-voice-'): [measure.get('id') for measure in part] for part in parts}
-    identity = root.find('identification')
-    misc = identity.find('miscellaneous')
-    ET.SubElement(misc, 'miscellaneous-field', {'name': 'scorelab.shared-staff-bars.v1'}).text = json.dumps(metadata)
-    merged = ET.Element('part', {'id': 'P1'})
-    for number in range(len(parts[0])):
-        measure = ET.SubElement(merged, 'measure', parts[0][number].attrib)
-        cursor = Fraction(0)
-        barlines = []
-        for voice_index, part in enumerate(parts):
-            if voice_index and cursor:
-                backup = ET.SubElement(measure, 'backup')
-                ET.SubElement(backup, 'duration').text = str(cursor.numerator) if cursor.denominator == 1 else str(float(cursor))
-                cursor = Fraction(0)
-            for item in part[number]:
-                if item.tag == 'barline':
-                    if voice_index == 0:
-                        barlines.append(deepcopy(item))
-                    continue
-                if voice_index and item.tag in ('attributes', 'print'):
-                    continue
-                measure.append(deepcopy(item))
-                if item.tag == 'forward' or (item.tag == 'note' and item.find('chord') is None):
-                    cursor += Fraction(item.findtext('duration'))
-        measure.extend(barlines)
+    listed = root.findall('part-list/score-part')
+    declarations = {node.get('id'): node for node in listed}
+    by_id = {node.get('id'): node for node in parts}
+    if not parts or len(by_id) != len(parts) or len(declarations) != len(listed) or by_id.keys() != declarations.keys():
+        # The main MusicXML reader supplies the diagnostic for a malformed part list.
+        return root
+    metadata = xml_metadata(root, STAFF_IDS_FIELD, {})
+    if not isinstance(metadata, dict) or set(metadata) - by_id.keys():
+        raise ValueError('Invalid shared-staff identifiers.')
+    legacy = xml_metadata(root, 'scorelab.shared-staff-bars.v1', None)
+    if legacy is not None:
+        if len(parts) != 1 or metadata:
+            raise ValueError('Invalid shared-staff identifiers.')
+        metadata = {parts[0].get('id'): legacy}
+    descriptions = []
+    for pid in declarations:
+        part = by_id[pid]
+        ids = metadata.get(pid, {})
+        if (not isinstance(ids, dict) or any(not voice_key(key) or not isinstance(seq, list) or
+               len(seq) != len(part) or any(not isinstance(mid, str) for mid in seq) for key, seq in ids.items())):
+            raise ValueError('Invalid shared-staff voice identifiers.')
+        names = list(dict.fromkeys([*(note.findtext('voice', '1') for note in part.findall('measure/note')), *ids]))
+        if ids and set(names) != set(ids):
+            raise ValueError('A note refers to a voice missing from the shared-staff metadata.')
+        if ids:
+            names = list(ids)
+        elif all(voice_key(name) for name in names):
+            names.sort(key=int)
+        descriptions.append((pid, part, ids, names or ['1']))
+    if all(len(names) < 2 for _, _, _, names in descriptions):
+        return root
+
+    layout = xml_metadata(root, LAYOUT_FIELD, {})
+    if not isinstance(layout, dict):
+        raise ValueError('Invalid MusicXML staff plan.')
+    # Native IDs identify lanes independently of the order in which staves are printed.
+    native = bool(metadata)
+    next_voice = 1
+    flattened, plan = {}, []
+    for pid, part, ids, names in descriptions:
+        if ids:
+            lanes = {name: int(name) for name in names}
+        elif native and pid.startswith(VOICE_PREFIX) and voice_key(pid[len(VOICE_PREFIX):]) and len(names) == 1:
+            lanes = {names[0]: int(pid[len(VOICE_PREFIX):])}
+        else:
+            lanes = {name: n for n, name in enumerate(names, next_voice)}
+        next_voice += len(lanes)
+        plan.append(list(lanes.values()))
+        if len(lanes) > 1:
+            children = _unpack_part(part, lanes, ids)
+        else:
+            # One-voice sources can retain standard encoded bar/gap IDs and timing unchanged.
+            children = {names[0]: part}
+        part_name = declarations[pid].findtext('part-name', '')
+        for name, voice in lanes.items():
+            if voice in flattened:
+                raise ValueError('The same voice appears on more than one staff.')
+            node = children[name]
+            node.set('id', VOICE_PREFIX + str(voice))
+            label = (layout.get('voiceNames') or {}).get(str(voice)) if isinstance(layout.get('voiceNames'), dict) else None
+            if not label and not native and part_name and part_name != 'Music':
+                label = part_name if len(lanes) == 1 else f'{part_name} {name}'
+            flattened[voice] = (node, label or f'Voice {voice}')
+
     for part in parts:
         root.remove(part)
-    root.append(merged)
     declared = root.find('part-list')
     declared.clear()
-    name = ET.SubElement(declared, 'score-part', {'id': 'P1'})
-    ET.SubElement(name, 'part-name').text = 'Music'
+    for voice, (node, name) in sorted(flattened.items()):
+        root.append(node)
+        ref = ET.SubElement(declared, 'score-part', {'id': node.get('id')})
+        ET.SubElement(ref, 'part-name').text = name
+    if len(plan) == 1 and 'staffGroups' not in layout:
+        if root.find("identification/miscellaneous/miscellaneous-field[@name='scorelab.shared-staff.v1']") is None:
+            add_xml_metadata(root, 'scorelab.shared-staff.v1', True)
+    elif not native and 'staffGroups' not in layout:
+        # A foreign part is a physical staff. Reconstruct the represented arrangement.
+        layout['staffGroups'] = plan
+        old = root.find(f"identification/miscellaneous/miscellaneous-field[@name='{LAYOUT_FIELD}']")
+        if old is not None:
+            root.find('identification/miscellaneous').remove(old)
+        add_xml_metadata(root, LAYOUT_FIELD, layout)
+    return root
+
+
+def _merge_measures(parts, voices, pid):
+    """Write independent voices into one physical staff with standard backup elements."""
+    from fractions import Fraction
+    from .clefs import clef_from_xml
+    from .notation import GAP_PREFIX, _write_clef
+    merged = ET.Element('part', {'id': pid})
+    effective = {}
+    last_clef = None
+    for index in range(len(parts[0])):
+        measure = ET.SubElement(merged, 'measure', parts[0][index].attrib)
+        # A missing lane can have an obsolete clef. Print the current sounding lane's clef.
+        active = []
+        for voice, part in zip(voices, parts):
+            sign = part[index].findtext('attributes/clef/sign')
+            if sign:
+                effective[voice] = clef_from_xml(sign, part[index].findtext('attributes/clef/line'))
+            if not part[index].get('id', '').startswith(GAP_PREFIX):
+                active.append(voice)
+        clef = effective[(active or voices)[0]]
+        attributes = deepcopy(parts[0][index].find('attributes'))
+        if attributes is None:
+            attributes = ET.Element('attributes')
+        for old_clef in attributes.findall('clef'):
+            attributes.remove(old_clef)
+        if clef != last_clef:
+            _write_clef(attributes, clef)
+            last_clef = clef
+        # The first voice owns all staff-wide barlines, new systems and attributes.
+        cursor = Fraction(0)
+        trailing = []
+        for pos, (voice, part) in enumerate(zip(voices, parts)):
+            if pos and cursor:
+                backup = ET.SubElement(measure, 'backup')
+                ET.SubElement(backup, 'duration').text = str(cursor)
+                cursor = Fraction(0)
+            for i, original in enumerate(part[index]):
+                if original.tag == 'attributes' or (original.tag == 'print' and pos):
+                    continue
+                item = deepcopy(original)
+                if item.tag == 'barline':
+                    if not pos:
+                        if item.get('location') == 'left':
+                            measure.append(item)
+                        else:
+                            trailing.append(item)
+                    continue
+                if item.tag == 'forward':
+                    ET.SubElement(item, 'voice').text = str(voice)
+                if item.tag == 'harmony':
+                    item.set('id', f'scorelab-harmony-v{voice}-{index + 1}-{i}')
+                if item.tag == 'direction':
+                    tag = ET.Element('voice')
+                    tag.text = str(voice)
+                    before = next((j for j, child in enumerate(item) if child.tag in ('staff', 'sound')), len(item))
+                    item.insert(before, tag)
+                measure.append(item)
+                if item.tag == 'forward' or (item.tag == 'note' and item.find('chord') is None):
+                    cursor += Fraction(item.findtext('duration'))
+        if len(attributes):
+            before = next((i for i, item in enumerate(measure) if item.tag != 'print'), len(measure))
+            measure.insert(before, attributes)
+        measure.extend(trailing)
+    return merged
+
+
+def merge_staff_voices(root, score, voices):
+    """Only combine the voices assigned to each individual physical staff."""
+    from .ensemble import STAFF_IDS_FIELD, add_xml_metadata, physical_staves
+    staves = physical_staves(voices, score.get('staffGroups'), score.get('sharedStaff'))
+    original = list(root.findall('part'))
+    parts = dict(zip(voices, original))
+    if staves == [[v] for v in voices]:
+        return
+    declared = root.find('part-list')
+    declared.clear()
+    for part in original:
+        root.remove(part)
+    if len(staves) > 1:
+        start = ET.SubElement(declared, 'part-group', {'type':'start', 'number':'1'})
+        ET.SubElement(start, 'group-symbol').text = 'line'
+        ET.SubElement(start, 'group-barline').text = 'yes'
+    ids_by_staff = {}
+    for group in staves:
+        labels = [score.get('voiceNames', {}).get(str(v), f'Voice {v}') for v in group]
+        if len(group) == 1:
+            part = parts[group[0]]
+        else:
+            group_parts = [parts[v] for v in group]
+            pid = 'P1' if len(staves) == 1 else f'scorelab-staff-{group[0]}'
+            ids_by_staff[pid] = {str(v): [bar.get('id') for bar in parts[v]] for v in group}
+            part = _merge_measures(group_parts, group, pid)
+        root.append(part)
+        ref = ET.SubElement(declared, 'score-part', {'id': part.get('id')})
+        ET.SubElement(ref, 'part-name').text = ' / '.join(labels)
+    if len(staves) > 1:
+        ET.SubElement(declared, 'part-group', {'type':'stop', 'number':'1'})
+    if score.get('sharedStaff'):
+        add_xml_metadata(root, 'scorelab.shared-staff-bars.v1', next(iter(ids_by_staff.values())))
+    elif ids_by_staff:
+        add_xml_metadata(root, STAFF_IDS_FIELD, ids_by_staff)

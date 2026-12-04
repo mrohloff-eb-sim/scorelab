@@ -2,9 +2,11 @@
 
 The bundled checkpoint, `synthetic-baseline.pt`, was pretrained on 640 generated melodies in 2/4, 3/4, 4/4, 3/8 and 6/8. Each melody has a printed and a simulated-photo rendering. Each rendering supplies a full staff and two overlapping excerpts. The dataset includes explicit accidentals and natural cancellations, repeated notes, rests, beamed and flagged eighths, variable spacing, camera skew, shading and text near the staff. The reader aligns detectable staff lines before inference. Existing checkpoints retain their original image normalization.
 
-## Active scanner with on-load augmentation
+The new staff-mark weights and their evaluation are documented in the [recognition guide](SCANNER.md). The following melody results identify the actual checkpoint used in each earlier experiment. The packaged baseline and source generator are included. Historical workspace data, parent checkpoints and candidate run directories mentioned below are available only in the installation where those experiments ran.
 
-The active checkpoint is `data/models/active.pt`. The training loader samples a new view each time it visits a crop. It stretches the width by up to 2% and shears each axis by at most 0.75 pixels from edge to edge at the model’s 64-pixel staff height. It may add faint, isolated one-pixel specks on quiet paper. About 20% of visits use the clean crop. Every view shares the crop’s original tokens, meter, ranges and split.
+## Earlier active scanner with on-load augmentation
+
+The earlier installation stored its active checkpoint at `data/models/active.pt`. The training loader samples a new view each time it visits a crop. It stretches the width by up to 2% and shears each axis by at most 0.75 pixels from edge to edge at the model’s 64-pixel staff height. It may add faint, isolated one-pixel specks on quiet paper. About 20% of visits use the clean crop. Every view shares the crop’s original tokens, meter, ranges and split.
 
 Two runs started from the same previous active checkpoint and used the same six epochs, shuffled crop order, run seed (418207), batch size (8), learning rate (0.00015) and review weighting (up to 16 visits per training crop). Both used the same 4,296 fixed synthetic training crops and five opted-in training crops from three real works. The former filters stretched width by up to 10% and varied vertical position and ink intensity. Clean validation selected epoch 3 for those filters and epoch 6 for the new filters. The new checkpoint was activated on its validation score.
 
@@ -78,3 +80,17 @@ python -m scanner.train --manifest data/candidates/admin/96288978f121444386da376
 ```
 
 [Evaluation counts, seeds and SHA-256 hashes](evaluation.json)
+
+## Melody reading on staves with accessory symbols
+
+`marked-staff-melody.pt` is a warm-start of `synthetic-baseline.pt`. The adaptation mixed 128 replay melodies with 128 generated staves containing chord symbols, fermatas, time signatures and four possible clefs. It ran for three CPU epochs with a separate 64-work validation set. Validation selected epoch two. Each generated work appears in only one split. The model still outputs the parent's alphabet of pitched notes, rests in eighth, quarter and half durations, and barlines. The dedicated staff-mark reader supplies clef, meter, chord and fermata suggestions.
+
+The integrated scan test used a further 128 generated works. With the R2 staff-mark weights, the bundled routing rule reduced token edits on 64 marked staves from 63 to 8 across 256 tokens and raised exact crops from 20 to 58. On 64 replay staves, the parent made 14 edits across 552 tokens (53 exact crops) and the routed reader made 15 edits (52 exact crops). Both read the bundled staff example exactly. These results measure synthetic crop recognition before rhythm fitting. No handwritten page was used to fit this adaptation.
+
+From the checkout, reproduce training, raw CTC comparisons and the integrated test with the following command. The output directory holds both the generated manifest and the fitted candidate.
+
+```bash
+python -m research.adapt_melody --out data/adapt-melody
+```
+
+[Work counts, checkpoint hashes, validation history and integration scores](melody-adaptation.json)

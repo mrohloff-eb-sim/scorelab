@@ -1,0 +1,313 @@
+<?xml version='1.0' encoding='utf-8'?>
+<score-partwise version="4.0">
+  <work>
+    <work-title>Four voices, three staves</work-title>
+  </work>
+  <identification>
+    <creator type="artist">ScoreLab Ensemble</creator>
+    <miscellaneous>
+      <miscellaneous-field name="scorelab.ensemble.v1">{"staffGroups": [[1], [2], [3, 4]], "voiceNames": {"1": "Soprano", "2": "Alto", "3": "Tenor", "4": "Bass"}}</miscellaneous-field>
+      <miscellaneous-field name="scorelab.staff-voice-bars.v1">{"scorelab-staff-3": {"3": ["scorelab-m-YmFyLTEtdjM", "scorelab-m-YmFyLTItdjM"], "4": ["scorelab-m-YmFyLTEtdjQ", "scorelab-m-YmFyLTItdjQ"]}}</miscellaneous-field>
+    </miscellaneous>
+  </identification>
+  <part-list>
+    <part-group type="start" number="1">
+      <group-symbol>line</group-symbol>
+      <group-barline>yes</group-barline>
+    </part-group>
+    <score-part id="scorelab-voice-1">
+      <part-name>Soprano</part-name>
+    </score-part>
+    <score-part id="scorelab-voice-2">
+      <part-name>Alto</part-name>
+    </score-part>
+    <score-part id="scorelab-staff-3">
+      <part-name>Tenor / Bass</part-name>
+    </score-part>
+    <part-group type="stop" number="1" />
+  </part-list>
+  <part id="scorelab-voice-1">
+    <measure number="1" id="scorelab-m-YmFyLTEtdjE">
+      <attributes>
+        <divisions>4</divisions>
+        <key>
+          <fifths>0</fifths>
+        </key>
+        <time>
+          <beats>4</beats>
+          <beat-type>4</beat-type>
+        </time>
+        <clef>
+          <sign>G</sign>
+          <line>2</line>
+        </clef>
+      </attributes>
+      <harmony>
+        <root>
+          <root-step>C</root-step>
+        </root>
+        <kind text="">major</kind>
+      </harmony>
+      <harmony>
+        <root>
+          <root-step>F</root-step>
+        </root>
+        <kind text="">major</kind>
+        <offset sound="yes">8</offset>
+      </harmony>
+      <note>
+        <pitch>
+          <step>E</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <lyric number="1">
+          <text>Sing</text>
+        </lyric>
+      </note>
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <lyric number="1">
+          <text>with</text>
+        </lyric>
+      </note>
+      <note>
+        <pitch>
+          <step>E</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>1</voice>
+        <type>half</type>
+        <lyric number="1">
+          <text>me</text>
+        </lyric>
+      </note>
+    </measure>
+    <measure number="2" id="scorelab-m-YmFyLTItdjE">
+      <harmony>
+        <root>
+          <root-step>G</root-step>
+        </root>
+        <kind text="7">dominant</kind>
+      </harmony>
+      <harmony>
+        <root>
+          <root-step>C</root-step>
+        </root>
+        <kind text="">major</kind>
+        <offset sound="yes">8</offset>
+      </harmony>
+      <note>
+        <pitch>
+          <step>D</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <lyric number="1">
+          <text>One</text>
+        </lyric>
+      </note>
+      <note>
+        <pitch>
+          <step>F</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <lyric number="1">
+          <text>more</text>
+        </lyric>
+      </note>
+      <note>
+        <pitch>
+          <step>E</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>1</voice>
+        <type>half</type>
+        <notations>
+          <fermata type="upright" id="scorelab-hold-1.5" />
+        </notations>
+        <lyric number="1">
+          <text>time</text>
+        </lyric>
+      </note>
+    </measure>
+  </part>
+  <part id="scorelab-voice-2">
+    <measure number="1" id="scorelab-m-YmFyLTEtdjI">
+      <attributes>
+        <divisions>4</divisions>
+        <key>
+          <fifths>0</fifths>
+        </key>
+        <time>
+          <beats>4</beats>
+          <beat-type>4</beat-type>
+        </time>
+        <clef>
+          <sign>G</sign>
+          <line>2</line>
+        </clef>
+      </attributes>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>2</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>2</voice>
+        <type>half</type>
+      </note>
+    </measure>
+    <measure number="2" id="scorelab-m-YmFyLTItdjI">
+      <note>
+        <pitch>
+          <step>B</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>2</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>5</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>2</voice>
+        <type>half</type>
+        <notations>
+          <fermata type="upright" id="scorelab-hold-1.5" />
+        </notations>
+      </note>
+    </measure>
+  </part>
+  <part id="scorelab-staff-3">
+    <measure number="1" id="scorelab-m-YmFyLTEtdjM">
+      <attributes>
+        <divisions>4</divisions>
+        <key>
+          <fifths>0</fifths>
+        </key>
+        <time>
+          <beats>4</beats>
+          <beat-type>4</beat-type>
+        </time>
+        <clef>
+          <sign>F</sign>
+          <line>4</line>
+        </clef>
+      </attributes>
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>3</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>A</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>3</voice>
+        <type>half</type>
+      </note>
+      <backup>
+        <duration>16</duration>
+      </backup>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>4</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>F</step>
+          <octave>2</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>4</voice>
+        <type>half</type>
+      </note>
+    </measure>
+    <measure number="2" id="scorelab-m-YmFyLTItdjM">
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>3</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>3</voice>
+        <type>half</type>
+        <notations>
+          <fermata type="upright" id="scorelab-hold-1.5" />
+        </notations>
+      </note>
+      <backup>
+        <duration>16</duration>
+      </backup>
+      <note>
+        <pitch>
+          <step>G</step>
+          <octave>2</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>4</voice>
+        <type>half</type>
+      </note>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>3</octave>
+        </pitch>
+        <duration>8</duration>
+        <voice>4</voice>
+        <type>half</type>
+        <notations>
+          <fermata type="upright" id="scorelab-hold-1.5" />
+        </notations>
+      </note>
+    </measure>
+  </part>
+</score-partwise>

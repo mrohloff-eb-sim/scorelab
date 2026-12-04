@@ -1,4 +1,5 @@
 import {barClefs} from './clefs.js';
+import {staffForVoice} from './staff-groups.js';
 import {notePitches} from './polyphony.js';
 import {durationTicks} from './durations.js';
 
@@ -25,7 +26,7 @@ export function expressionBoundaries(bar) {
 export function mapExpression(score, mapPoint) {
   const pending = [];
   for (const bar of score.measures) {
-    for (const key of ['fermatas', 'tempos', 'tuplets', 'noteheads']) {
+    for (const key of ['fermatas', 'tempos', 'tuplets', 'noteheads', 'lyrics']) {
       for (const mark of bar[key] || []) {
         const first = mapPoint({measureId:bar.id, index:mark.start ?? mark.index});
         const last = key === 'tuplets' ? mapPoint({measureId:bar.id,index:mark.end}) : first;
@@ -76,12 +77,15 @@ export function performanceClock(performance) {
 }
 
 export function validateExpression(score) {
-  let tempos = new Map(), sharedClef;
+  let tempos = new Map(), staffClefs = new Map();
   const clefs=barClefs(score);
   for (const bar of score.measures) {
     if (bar.joinPrevious && (bar.newSystem || bar.startWith)) throw Error("A joined bar must stay on the preceding line of its primary voice.");
-    if (!bar.startWith) {tempos = new Map();sharedClef=clefs.get(bar.id);}
-    if (score.sharedStaff && clefs.get(bar.id)!==sharedClef) throw Error("Voices sharing one staff need the same clef. Use separate staves for treble and bass.");
+    if (!bar.startWith) {tempos = new Map();staffClefs = new Map();}
+    const staff = staffForVoice(score,bar.voice || 1), clef = clefs.get(bar.id);
+    // Compare the voices on this physical staff only.
+    if (staffClefs.has(staff) && staffClefs.get(staff)!==clef) throw Error('Voices sharing one staff need the same clef.');
+    staffClefs.set(staff,clef);
     const boundaries = expressionBoundaries(bar);
     const occupied = new Set();
     const headIndexes = new Set();

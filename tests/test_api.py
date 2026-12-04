@@ -147,8 +147,10 @@ class WorkspaceTests(unittest.TestCase):
         exported = self.client.get(self.url + "/xml")
         self.assertIn("<sign>F</sign>", exported.text)
         response = self.client.post(self.url + "/recognize", json={"page_id": page["id"], "box": [0, 0, 380, 100]})
-        self.assertEqual(response.status_code, 422)
-        self.assertIn("trained for treble clef", response.json()["detail"])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("marks", response.json())
+        self.assertTrue(any("Bass pitches" in text or "Mark suggestions only" in text
+                            for text in response.json()["warnings"]))
 
     def save_doc(self, doc, revision):
         response = self.client.put(self.url, json={"revision": revision, "score": doc})

@@ -20,7 +20,10 @@ class ModelStatusTests(unittest.TestCase):
             with patch.object(main, "model_path", return_value=checkpoint), patch.object(main, "find_spec", return_value=True):
                 status = TestClient(main.app).get("/api/status")
             self.assertEqual(status.status_code, 200)
-            self.assertEqual(status.json(), {"model_ready": True, "model_version": hashlib.sha256(payload).hexdigest()[:12]})
+            info = status.json()
+            self.assertTrue(info["model_ready"])
+            self.assertEqual(info["model_version"], hashlib.sha256(payload).hexdigest()[:12])
+            self.assertIsInstance(info["mark_model_ready"], bool)
 
     def test_chord_input_uses_the_exporters_grammar(self):
         # The field used by the dialog should give the same result before and after reload.

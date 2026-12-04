@@ -1,3 +1,6 @@
+import { createScoreLibrary } from './library.js';
+import {alignVoiceBar, arrangeFourVoices, emptyLane, movableLane, separateVoiceBar} from './ensemble-edits.js';
+import {voiceLabel} from './staff-groups.js';
 import {changeStaffLines, layoutSelection} from './layout-edits.js';
 import {barClefs, setStaffClef} from './clefs.js';
 import {notePitches, setNotePitches} from './polyphony.js';
@@ -8,7 +11,7 @@ import { eventShortcutKey, readShortcuts, STORAGE_KEY, writeShortcuts } from './
 import { openShortcutSettings } from './shortcut-dialog.js';
 import { SourcePanel } from './sources.js';
 import { applyScan, applySnippet, boundaries, sourceBarIndex } from './region-ranges.js';
-import { addVoice, freshId, groupForBar, insertSlot, linkVoice, nextVoice, removeVoiceBar, unlinkVoice, voiceGroups } from './voices.js';
+import { addVoice, freshId, groupForBar, insertSlot, nextVoice, removeVoiceBar, voiceGroups } from './voices.js';
 import { continuationControl, pruneContinuations, restsUntilFragment, toggleContinuation } from './line-ends.js';
 import { buildPerformance, moveToken, pruneSpans, spanProblem, spliceTokens, toggleEventDot } from './music-edits.js';
 import { schedulePerformance } from './playback-audio.js';
@@ -106,7 +109,7 @@ function refreshMode(groups) {
     chord:'Click above a beat to enter its chord, or click an existing chord to edit it.',
     tie:spanStart?'Select the neighboring note with the same pitch. Repeat a tie to remove it.':'Select the first of two consecutive notes with the same pitch.',
     slur:spanStart?'Select the other end of the phrase. Repeat a slur to remove it.':'Select the first note of the phrase.',
-    link:'Click another bar to play it with bar '+(groups.findIndex(group=>group.primary.id===linkAnchor)+1)+', or choose it below.'
+    link:'Click the bar you want to move, or choose it below. Review the shared start before applying.'
   };
   $('entry-hint').textContent=hints[mode];
   staff.setEntryDuration(nextDuration);
@@ -114,42 +117,68 @@ function refreshMode(groups) {
   if(mode==='link')fillLinkOptions(groups);
 }
 
+function voiceChoice(score,lane) {
+  const name=voiceLabel(score,lane);
+  // Keep the numeric identity visible when two performers have the same part name.
+  return score.voiceNames?.[lane] && name!=='Voice '+lane ? 'Voice '+lane+' · '+name : name;
+}
+
+function mappedBarIds() {
+  // A mapped empty lane can still carry a source relationship.
+  return new Set([...Object.keys(detail.anchors || {}), ...(detail.mappings || []).flatMap(mapping=>mapping.ranges.map(range=>range.measure_id))]);
+}
+
 function fillLinkOptions(groups) {
   const anchor=groups.find(group=>group.primary.id===linkAnchor);
   if(!anchor)return;
-  // Offer existing lane numbers and the first unused lane without enumerating sparse IDs.
-  const used=new Set(anchor.bars.map(bar=>bar.voice||1));
-  const lanes=new Set([nextVoice(anchor)]);
-  const candidates=[];
-  let highest=1;
-  groups.forEach((group,i)=>{
+  const score=detail.score, protectedIds=mappedBarIds();
+  const used=new Set(anchor.bars.filter(bar=>!emptyLane(bar,protectedIds)).map(bar=>bar.voice || 1));
+  const lanes=new Set([nextVoice(anchor)]), candidates=[];
+  for(const [i,group] of groups.entries()){
     for(const bar of group.bars){
-      const lane=bar.voice||1;
-      highest=Math.max(highest,lane);
-      if(!used.has(lane))lanes.add(lane);
-      if(group===anchor || (bar===group.primary && group.bars.length>1))continue;
-      const label='Bar '+(i+1)+(group.bars.length>1?' · Voice '+lane:'');
-      candidates.push(new Option(label,bar.id));
+      const lane=bar.voice || 1;
+      if(lane>1 && !used.has(lane))lanes.add(lane);
+      if(group===anchor || !movableLane(group,bar,protectedIds))continue;
+      candidates.push(new Option('Bar '+(i+1)+' · '+voiceChoice(score,lane),bar.id));
     }
-  });
-  if(Number.isSafeInteger(highest+1))lanes.add(highest+1);
+  }
   const lanePicker=$('link-voice'), previousLane=Number(lanePicker.value);
-  lanePicker.replaceChildren(...Array.from(lanes).sort((a,b)=>a-b).map(n=>new Option(String(n),String(n))));
-  lanePicker.value=String(lanes.has(previousLane)?previousLane:nextVoice(anchor));
+  const sorted=[...lanes].sort((a,b)=>a-b);
+  lanePicker.replaceChildren(...sorted.map(n=>new Option(voiceChoice(score,n),String(n))));
+  lanePicker.value=String(lanes.has(previousLane)?previousLane:sorted[0]);
   const target=$('link-target-bar'), previousBar=target.value;
   target.replaceChildren(new Option('Choose a bar…',''),...candidates);
   if(candidates.some(option=>option.value===previousBar))target.value=previousBar;
-  $('apply-bar-link').disabled=!target.value;
+  $('link-anchor').textContent='Keep the start of bar '+(groups.indexOf(anchor)+1);
+  updateLinkPreview();
+}
+
+function updateLinkPreview() {
+  const picker=$('link-target-bar'), lane=$('link-voice');
+  const groups=voiceGroups(detail.score), number=groups.findIndex(g=>g.primary.id===linkAnchor)+1;
+  $('apply-bar-link').disabled=!picker.value;
+  $('link-preview').textContent=picker.value
+    ? picker.selectedOptions[0].text+' will play with bar '+number+' as '+lane.selectedOptions[0].text+'.'
+    : picker.options.length===1 ? 'There is no other bar available to align. Add a voice to write a new part at this start.'
+    : 'Choose a bar from a different start. Its notes and markings move together.';
+}
+
+function previewBarLink(movingId) {
+  staff.cancelDrag();
+  const picker=$('link-target-bar');
+  if (![...picker.options].some(option=>option.value===movingId)) {
+    notice('Choose a separate bar or a single linked voice to align.');return;
+  }
+  picker.value=movingId;
+  updateLinkPreview();
 }
 
 function finishBarLink(movingId) {
   if(!linkAnchor || !movingId)return;
   const anchor=linkAnchor, lane=Number($('link-voice').value);
-  // Cancel the note drag started by pointer-down before rebuilding the staves.
   staff.cancelDrag();
-  if(groupForBar(detail.score,movingId).primary.id===anchor){notice('Choose a bar from a different start line.');return;}
   const linked=edit(score=>{
-    const bar=linkVoice(score,movingId,anchor,lane);
+    const bar=alignVoiceBar(score,movingId,anchor,lane,mappedBarIds());
     selected={measureId:bar.id,index:-1};
   });
   if(linked)revealSelectedMeasure();
@@ -159,7 +188,9 @@ function createVoice() {
   const target=linkAnchor || selected.measureId;
   const lane=linkAnchor ? Number($('link-voice').value) : nextVoice(groupForBar(detail.score,target));
   edit(score=>{
-    const bar=addVoice(score,target,{id:freshId(),tokens:[]},lane);
+    const group=groupForBar(score,target);
+    const bar=group.bars.find(b=>b.voice===lane && emptyLane(b,mappedBarIds())) || addVoice(score,target,{id:freshId(),tokens:[]},lane);
+    if(score.staffGroups && !score.staffGroups.flat().includes(lane))score.staffGroups.push([lane]);
     selected={measureId:bar.id,index:-1};
   });
   setMode('select');$('staff').focus({preventScroll:true});revealSelectedMeasure();
@@ -182,7 +213,21 @@ function paint() {
   $('continue-bar').title=continuation.hint;
   $('continue-bar').disabled=continuation.tick===undefined;
   $('unlink-bar').hidden=!bar.startWith;
-  $('shared-staff').checked=Boolean(score.sharedStaff);
+  const plan=score.staffGroups;
+  const preset=plan?.length>=3 && JSON.stringify(plan.slice(0,3))==='[[1],[2],[3,4]]' && plan.slice(3).every(row=>row.length===1);
+  const layout=$('staff-layout');
+  layout.querySelector('[value="custom"]')?.remove();
+  const layoutName=preset ? 'four' : !plan ? (score.sharedStaff?'together':'separate') :
+    plan.every(row=>row.length===1) ? 'separate' : plan.length===1 ? 'together' : 'custom';
+  if(layoutName==='custom')layout.add(new Option('Saved staff grouping','custom'));
+  layout.value=layoutName;
+  const selector=$('active-voice');
+  selector.replaceChildren(...group.bars.map(b=>new Option(voiceChoice(score,b.voice || 1),b.id)));
+  selector.value=bar.id;
+  $('combine-bars').disabled=groupIndex+1>=groups.length;
+  $('lyric-tool').disabled=selected.index<0 || bar.tokens[selected.index]?.startsWith('R:');
+  $('paper-artist').textContent=score.artist || '';
+  $('paper-artist').hidden=!score.artist;
   $('staff-clef').value=barClefs(score).get(bar.id);
   $('stack-notes').disabled=selected.index<0 || bar.tokens[selected.index]?.startsWith('R:');
   const removeTitle=selected.index<0 && selected.fragmentStart ? 'Remove continuation' : selected.index<0 && !bar.startWith && groups[groupIndex].bars.length>1
@@ -193,28 +238,22 @@ function paint() {
   showDuration(duration);
   for (const id of ['fermata-tool','tempo-tool','tuplet-tool']) $(id).disabled=selected.index<0;
   $('score-summary').textContent=groups.length+' '+(groups.length===1?'bar':'bars')+' · '+group.meter.beats+'/'+group.meter.beat_type+' · '+keys[score.fifths+7]+' major key signature';
-  $('selection-label').textContent='Bar '+(groupIndex+1)+(multi?' · Voice '+(bar.voice||1):'')+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
+  $('selection-label').textContent='Bar '+(groupIndex+1)+(multi?' · '+voiceChoice(score,bar.voice || 1):'')+(selected.index>=0?' · '+bar.tokens[selected.index]:' selected');
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
   refreshMode(groups);
   staff.render(score,selected);
 }
-function drawLibrary() {
-  const list=$('score-list');list.replaceChildren();
-  for(const entry of library) {
-    const button=document.createElement('button');button.className='score-item'+(entry.id===detail?.id?' active':'');
-    if(entry.id===detail?.id)button.setAttribute('aria-current','page');
-    const glyph=document.createElement('span');glyph.className='score-glyph';glyph.textContent='♪';glyph.setAttribute('aria-hidden','true');
-    const title=document.createElement('span');title.textContent=entry.title;
-    button.title=entry.title;button.append(glyph,title);
-    button.onclick=()=>guard(()=>openScore(entry.id));
-    // Keep deletion a separate focusable action so opening a score is always safe.
-    const remove=document.createElement('button');
-    remove.type='button';remove.className='score-delete';remove.textContent='Delete';
-    remove.setAttribute('aria-label','Delete '+entry.title);
-    remove.onclick=()=>guard(()=>deleteScore(entry.id));
-    const row=document.createElement('div');row.className='score-row';
-    row.append(button,remove);list.append(row);
+const scoreLibrary = createScoreLibrary({
+  request, modal, guard, notice, openScore, deleteScore,
+  didMove(id, folderId) {
+    const item=library.find(score=>score.id===id);
+    if(item)item.folder_id=folderId;
+    if(detail?.id===id)detail.folder_id=folderId;
+    drawLibrary();
   }
+});
+function drawLibrary() {
+  scoreLibrary.update(library,detail?.id);
 }
 
 function select(measureId,index,fragmentStart) {
@@ -229,7 +268,7 @@ function select(measureId,index,fragmentStart) {
 
 function samePoint(a,b) { return a.measureId===b.measureId && a.index===b.index; }
 function onStaffSelect(measureId,index,fragmentStart) {
-  if(mode==='link'){finishBarLink(measureId);return;}
+  if(mode==='link'){previewBarLink(measureId);return;}
   if(mode!=='tie' && mode!=='slur'){select(measureId,index,fragmentStart);return;}
   // An endpoint click belongs to the connection tool for the entire pointer gesture.
   staff.cancelDrag();
@@ -270,7 +309,7 @@ function applyDetail(next,{newSession=false}={}) {
     localStorage.setItem('scorelab.selected',next.id);
   }
   const i=library.findIndex(s=>s.id===next.id);
-  const item={id:next.id,title:next.score.title};
+  const item={id:next.id,title:next.score.title,artist:next.score.artist || '',folder_id:next.folder_id};
   if(i>=0)library[i]=item;else library.unshift(item);
   drawLibrary();paint();inspector.update(detail);
   setStatus('Saved · r'+detail.revision);
@@ -349,7 +388,7 @@ async function flush() {
           detail.mappings=saved.mappings || [];detail.anchors=saved.anchors;
           inspector.update(detail);
           const item=library.find(s=>s.id===detail.id);
-          if(item)item.title=detail.score.title;
+          if(item){item.title=detail.score.title;item.artist=detail.score.artist || '';}
           drawLibrary();setStatus('Saved · r'+detail.revision);
         }
       } catch(err) {
@@ -524,6 +563,9 @@ function replacePitch(pitch) {
       bar.tokens[selected.index]='R:'+bar.tokens[selected.index].split(':')[1];
       const remaining=(bar.noteheads || []).filter(mark=>mark.index!==selected.index);
       if (remaining.length) bar.noteheads=remaining; else delete bar.noteheads;
+      // A lyric follows its sung note and is removed when that note becomes a rest.
+      const lyrics=(bar.lyrics || []).filter(mark=>mark.index!==selected.index);
+      if(lyrics.length)bar.lyrics=lyrics;else delete bar.lyrics;
     } else setNotePitches(bar,selected.index,[pitch,...notePitches(bar,selected.index).slice(1)]);
   });
 }
@@ -743,6 +785,12 @@ function selectNeighbor(direction) {
 function selectVoice(direction) {
   const bar=currentBar(), group=groupForBar(detail.score,bar.id);
   const destination=group.bars[group.bars.indexOf(bar)+direction];
+  if(destination)switchVoice(destination.id);
+}
+
+function switchVoice(id) {
+  const bar=currentBar(), group=groupForBar(detail.score,bar.id);
+  const destination=group.bars.find(lane=>lane.id===id);
   if(!destination)return;
   // Keep the musical position when moving vertically between differently subdivided voices.
   const at=boundaries(bar)[selected.index], ticks=boundaries(destination);
@@ -764,6 +812,7 @@ function inKey(letter,octave) {
 }
 
 const inspector=new SourcePanel($('source-panel'), {
+  applyMarks:apply=>edit(apply),
   ready:()=>modelReady,notice,measureId:()=>selected.measureId,noteIndex:()=>selected.index,
   highlight:ranges=>staff.markSourceRanges(ranges),
   focusRange:range=>{
@@ -898,8 +947,8 @@ function setZoom(value) {
   $('zoom-in').disabled=zoom===180;$('zoom-out').disabled=zoom===60;
 }
 async function createScore() {
-  const values=await modal('Create score','<label for="new-title">Title</label><input id="new-title" name="title" value="Untitled score" required maxlength="160" autofocus><label for="template">Starting point</label><select id="template" name="template"><option value="empty">Blank treble staff</option><option value="example">Example melody</option></select>','Create score');
-  if(values)await locked(async()=>applyDetail(await request('/api/scores','POST',{title:String(values.get('title')).trim()||'Untitled score',example:values.get('template')==='example'}),{newSession:true}));
+  const values=await modal('Create score','<label for="new-title">Title</label><input id="new-title" name="title" value="Untitled score" required maxlength="160" autofocus><label for="template">Starting point</label><select id="template" name="template"><option value="empty">Blank treble staff</option><option value="four">Four linked voices · three staves (1 / 2 / 3+4)</option><option value="example">Example melody</option></select>','Create score');
+  if(values)await locked(async()=>applyDetail(await request('/api/scores','POST',{title:String(values.get('title')).trim()||'Untitled score',example:values.get('template')==='example',four_voice:values.get('template')==='four',folder_id:scoreLibrary.destination()}),{newSession:true}));
 }
 async function transpose() {
   const intervals=[['Minor second',1,1],['Major second',1,2],['Minor third',2,3],['Major third',2,4],['Perfect fourth',3,5],['Perfect fifth',4,7],['Minor sixth',5,8],['Major sixth',5,9],['Minor seventh',6,10],['Major seventh',6,11],['Octave',7,12]];
@@ -1005,10 +1054,97 @@ async function editChordNotes() {
 }
 $('stack-notes').onclick=()=>guard(editChordNotes);
 $('staff-clef').onchange=()=>edit(score=>setStaffClef(score,selected.measureId,$('staff-clef').value));
-$('shared-staff').onchange=()=>edit(score=>{
-  if ($('shared-staff').checked) score.sharedStaff=true;
-  else delete score.sharedStaff;
-});
+$('staff-layout').onchange=()=>{
+  const plan=$('staff-layout').value;
+  edit(score=>{
+    if(plan==='four'){arrangeFourVoices(score);return;}
+    if(score.staffGroups){
+      // A display change keeps every configured part available when the next bar is added.
+      const lanes=[...new Set([...score.staffGroups.flat(),...score.measures.map(b=>b.voice || 1)])].sort((a,b)=>a-b);
+      score.staffGroups=plan==='together' ? [lanes] : lanes.map(lane=>[lane]);
+      delete score.sharedStaff;
+    } else if(plan==='together')score.sharedStaff=true;
+    else delete score.sharedStaff;
+  });
+};
+$('active-voice').onchange=()=>{switchVoice($('active-voice').value);$('staff').focus({preventScroll:true});};
+
+async function editScoreDetails() {
+  const score=detail.score;
+  const lanes=new Set(score.measures.map(bar=>bar.voice || 1));
+  score.staffGroups?.flat().forEach(lane=>lanes.add(lane));
+  Object.keys(score.voiceNames || {}).forEach(lane=>lanes.add(Number(lane)));
+  const voices=[...lanes].sort((a,b)=>a-b);
+  const fields=voices.map(lane=>'<label for="voice-name-'+lane+'">Voice '+lane+' name</label><input id="voice-name-'+lane+'" name="voice-'+lane+'" maxlength="128" placeholder="Voice '+lane+'">').join('');
+  const values=await modal('Artist and voice names',
+    '<label for="artist-name">Artist</label><input id="artist-name" name="artist" maxlength="240" autofocus>'+fields,'Save','Cancel',{
+      prepare(){
+        // Assign user-entered names as text, including punctuation and non-Latin scripts.
+        $('artist-name').value=score.artist || '';
+        for(const lane of voices)$('voice-name-'+lane).value=score.voiceNames?.[lane] || '';
+      }
+    });
+  if(!values)return;
+  edit(doc=>{
+    const artist=values.get('artist').trim();
+    if(artist)doc.artist=artist;else delete doc.artist;
+    const names={};
+    for(const lane of voices){
+      const name=values.get('voice-'+lane).trim();
+      if(name)names[lane]=name;
+    }
+    if(Object.keys(names).length)doc.voiceNames=names;else delete doc.voiceNames;
+  });
+}
+$('score-details').onclick=()=>guard(editScoreDetails);
+
+async function editLyric() {
+  const bar=currentBar(), index=selected.index;
+  if(index<0 || bar.tokens[index].startsWith('R:'))return;
+  const existing=bar.lyrics?.find(mark=>mark.index===index);
+  const values=await modal('Text below the note','<label for="lyric-text">Lyric or syllable</label><input id="lyric-text" name="text" maxlength="256" autofocus><p>Clear the text to remove it.</p>','Save','Cancel',{
+    prepare(){ $('lyric-text').value=existing?.text || ''; }
+  });
+  if(!values)return;
+  edit(()=>{
+    const text=values.get('text').trim();
+    const lyrics=(bar.lyrics || []).filter(mark=>mark.index!==index);
+    if(text)lyrics.push({index,text});
+    if(lyrics.length)bar.lyrics=lyrics.sort((a,b)=>a.index-b.index);else delete bar.lyrics;
+  });
+  $('staff').focus({preventScroll:true});
+}
+$('lyric-tool').onclick=()=>guard(editLyric);
+
+async function combineBars() {
+  const group=groupForBar(detail.score,selected.measureId);
+  let completed=false;
+  await locked(async()=>{
+    // Hold the preview's revision so a concurrent edit cannot change the confirmed passage.
+    const options={first_id:group.primary.id,revision:detail.revision};
+    const plan=await request(scorePath('/combine-bars'),'POST',{...options,preview:true,keep_line_break:false});
+    const beat=16/group.meter.beat_type;
+    const format=ticks=>Number((ticks/beat).toFixed(3));
+    const text='Bar '+plan.second+' will follow '+format(plan.offset)+' beats of bar '+plan.first+
+      '. The combined bar uses '+format(plan.ticks)+' of '+format(plan.capacity)+' beats.';
+    const body='<p id="combine-summary"></p><label><input type="checkbox" name="keepLine" id="combine-line"> Keep a line break between the two passages</label><p id="combine-mappings"></p>';
+    const values=await modal('Combine bars '+plan.first+' and '+plan.second,body,'Combine and save','Cancel',{
+      prepare(){
+        $('combine-summary').textContent=text;
+        $('combine-line').checked=Boolean(group.primary.openEnd);
+        const count=plan.affected_mappings;
+        $('combine-mappings').textContent=(count ? count+' source '+(count===1?'mapping will':'mappings will')+' be updated for review. ' : '')+
+          'This saves the combined bar and starts a new undo history.';
+      }
+    });
+    if(!values)return;
+    const next=await request(scorePath('/combine-bars'),'POST',{...options,preview:false,keep_line_break:values.has('keepLine')});
+    applyDetail(next,{newSession:true});
+    completed=true;
+  });
+  if(completed){select(group.primary.id,-1);$('staff').focus({preventScroll:true});revealSelectedMeasure();}
+}
+$('combine-bars').onclick=()=>guard(combineBars);
 
 async function editExpression(kind) {
   const bar = currentBar(), index = selected.index;
@@ -1103,10 +1239,12 @@ $('bar-up').onclick=()=>changeLineLayout('up');$('bar-down').onclick=()=>changeL
 $('open-line-end').onclick=toggleOpenEnd;$('continue-bar').onclick=changeContinuation;
 $('add-voice').onclick=createVoice;
 $('unlink-bar').onclick=()=>{
-  edit(score=>{unlinkVoice(score,selected.measureId);});
+  edit(score=>{separateVoiceBar(score,selected.measureId);});
   $('staff').focus({preventScroll:true});revealSelectedMeasure();
 };
-$('link-target-bar').onchange=()=>{$('apply-bar-link').disabled=!$('link-target-bar').value;};
+$('link-target-bar').onchange=updateLinkPreview;
+$('link-voice').onchange=updateLinkPreview;
+$('cancel-bar-link').onclick=()=>{setMode('select');$('staff').focus({preventScroll:true});};
 $('apply-bar-link').onclick=()=>{
   finishBarLink($('link-target-bar').value);$('staff').focus({preventScroll:true});
 };
@@ -1161,7 +1299,11 @@ document.addEventListener('keydown',e=>{
     e.preventDefault();
     if(e.repeat)return;
     if(e.key===' ')addBar();
-    else if(mode==='link')finishBarLink(selected.measureId);
+    else if(mode==='link'){
+      const moving=$('link-target-bar').value;
+      if(moving && (moving===selected.measureId || selected.measureId===linkAnchor))finishBarLink(moving);
+      else previewBarLink(selected.measureId);
+    }
     else if(mode==='chord')guard(chordAtSelection);
     else if(mode==='slur'||mode==='tie')onStaffSelect(selected.measureId,selected.index);
     else addLine();
@@ -1191,8 +1333,8 @@ window.addEventListener('beforeunload',event=>{
 
 // Restore the last score for this browser. A fresh workspace starts with an editable melody.
 guard(async()=>{
-  const [scores,status]=await Promise.all([request('/api/scores'),request('/api/status')]);
-  library=scores;modelReady=status.model_ready;
+  const [scores,status]=await Promise.all([request('/api/scores'),request('/api/status'),scoreLibrary.loadFolders()]);
+  library=scores;modelReady=status.model_ready || status.mark_model_ready;
   const remembered=localStorage.getItem('scorelab.selected');
   const id=library.find(s=>s.id===remembered)?.id||library[0]?.id;
   const first=id?await request('/api/scores/'+id):await request('/api/library/starter','POST');

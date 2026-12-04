@@ -1,10 +1,9 @@
-"""Editable treble voices and their MusicXML interchange format.
+"""Editable score voices and their MusicXML interchange format.
 
 The score keeps the title, bars, pitches, rests, durations, chord symbols,
 slurs, ties, explicit system starts, bar repeats and time signature changes.
 Import regenerates page layout, bar labels, beaming and
-courtesy accidentals. Credits, composer, part labels and instrument sound are
-descriptive metadata outside the model. Unsupported musical markings raise an
+courtesy accidentals. Artist, voice names, staff grouping and lyrics are preserved. Unsupported musical markings raise an
 error so a scan can be reviewed or entered manually without losing information.
 """
 
@@ -19,7 +18,9 @@ from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
 from .chords import normalize_chords, read_harmony, transpose_symbol, write_harmony
-from .clefs import normalize_clefs, bar_clefs
+from .ensemble import (LAYOUT_FIELD, normalize_metadata, normalize_lyrics, physical_staves,
+                       read_lyric, xml_metadata, add_xml_metadata)
+from .clefs import CLEF_POSITIONS, bar_clefs, check_clef, clef_from_xml, normalize_clefs
 from .beaming import beam_marks
 from .polyphony import normalize_noteheads, note_pitches, write_noteheads, split_staff_voices, merge_staff_voices
 from .spans import SpanExporter, SpanImporter, normalize_spans
@@ -63,10 +64,11 @@ def _meter(beats, unit):
 def validate_score(score) -> dict:
     """Check all events, preserve measure IDs, and return a detached score."""
     fields = {"title", "fifths", "beats", "beat_type", "measures"}
-    if not isinstance(score, dict) or set(score) - {"spans", "sharedStaff", "clef"} != fields:
+    if not isinstance(score, dict) or set(score) - {"spans", "sharedStaff", "clef", "staffGroups", "voiceNames", "artist"} != fields:
         raise ValueError("A score needs title, fifths, beats, beat_type and measures.")
     if type(score.get("sharedStaff", False)) is not bool:
         raise ValueError("The shared staff setting must be a boolean.")
+    metadata = normalize_metadata(score)
     title = score["title"]
     if not isinstance(title, str) or not title.strip():
         raise ValueError("The score needs a title.")
@@ -86,7 +88,7 @@ def validate_score(score) -> dict:
     leader = None
     last_voice = 1
     for number, bar in enumerate(score["measures"], 1):
-        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "openEnd", "systemBreaks", "voice", "startWith", "meter", "repeatStart", "repeatEnd", "fermatas", "tempos", "tuplets", "noteheads", "clef", "joinPrevious"} != {"id", "tokens"}:
+        if not isinstance(bar, dict) or set(bar) - {"chords", "newSystem", "openEnd", "systemBreaks", "voice", "startWith", "meter", "repeatStart", "repeatEnd", "fermatas", "tempos", "tuplets", "noteheads", "clef", "joinPrevious", "lyrics"} != {"id", "tokens"}:
             raise ValueError(f"Measure {number} needs an id and tokens.")
         bar_id = bar["id"]
         if not isinstance(bar_id, str) or not bar_id.strip() or bar_id in ids:
@@ -100,9 +102,7 @@ def validate_score(score) -> dict:
             raise ValueError(f"Measure {number} needs a list of events.")
         measure = {"id": bar_id, "tokens": list(bar["tokens"])}
         if "clef" in bar:
-            if bar["clef"] not in ("treble", "bass"):
-                raise ValueError("Choose a treble or bass clef.")
-            measure["clef"] = bar["clef"]
+            measure["clef"] = check_clef(bar["clef"])
         if "startWith" in bar and any(key in bar for key in ("meter", "repeatStart", "repeatEnd")):
             raise ValueError("Set the meter and repeat signs on the primary bar of the linked voices.")
         if "meter" in bar:
@@ -124,6 +124,9 @@ def validate_score(score) -> dict:
         capacity = meter["beats"] * 16 // meter["beat_type"]
         for event in bar["tokens"]:
             _token(event)
+        lyrics = normalize_lyrics(bar)
+        if lyrics:
+            measure["lyrics"] = lyrics
         measure.update(normalize_expression(bar))
         noteheads = normalize_noteheads(bar)
         if noteheads:
@@ -186,8 +189,9 @@ def validate_score(score) -> dict:
     opening_clef = normalize_clefs(score, measures)
     effective_clefs = bar_clefs({"clef": opening_clef, "measures": measures})
     for group in measure_groups(measures):
-        if score.get("sharedStaff") and len({effective_clefs[bar["id"]] for bar in group.values()}) > 1:
-            raise ValueError("Voices sharing one staff need the same clef. Use separate staves for treble and bass.")
+        for staff in physical_staves(group, metadata.get("staffGroups"), score.get("sharedStaff")):
+            if len({effective_clefs[group[voice]["id"]] for voice in staff}) > 1:
+                raise ValueError("Voices sharing one staff need the same clef. Choose separate staves for different clefs.")
         tempos = {}
         for bar in group.values():
             boundaries = event_boundaries(bar)
@@ -207,10 +211,10 @@ def validate_score(score) -> dict:
                     ends.add(tick_number(at))
                 if any(tick < at and tick not in ends for tick in breaks):
                     raise ValueError("A continuation must fall between notes or rests in every voice.")
-    result = {"title": title, "fifths": fifths, **initial_meter, "measures": measures}
-    if opening_clef == "bass":
-        result["clef"] = "bass"
-    if score.get("sharedStaff"):
+    result = {"title": title, "fifths": fifths, **initial_meter, "measures": measures, **metadata}
+    if opening_clef != "treble":
+        result["clef"] = opening_clef
+    if score.get("sharedStaff") and "staffGroups" not in metadata:
         result["sharedStaff"] = True
     spans = normalize_spans(score.get("spans", []), measures)
     if spans:
@@ -322,8 +326,9 @@ def _write_repeat(measure, forward):
 
 def _write_clef(attributes, value):
     clef = ET.SubElement(attributes, "clef")
-    _child(clef, "sign", "F" if value == "bass" else "G")
-    _child(clef, "line", 4 if value == "bass" else 2)
+    sign, line = CLEF_POSITIONS[value]
+    _child(clef, "sign", sign)
+    _child(clef, "line", line)
 
 
 def _write_attributes(measure, score, units_per_tick):
@@ -340,6 +345,7 @@ def _write_events(measure, bar, key_alters, span_marks, voice, breaks, units_per
     for chord in bar.get("chords", []):
         write_harmony(measure, chord, units_per_tick)
     previous = {}
+    lyrics = {mark["index"]: mark for mark in bar.get("lyrics", [])}
     beams = beam_marks(bar, meter)
     tick = 0
     for index, event in enumerate(bar["tokens"]):
@@ -379,6 +385,12 @@ def _write_events(measure, bar, key_alters, span_marks, voice, breaks, units_per
             note.insert(position, beam)
         span_marks.write_notations(note, bar["id"], index)
         write_noteheads(measure, note, bar, index, key_alters, previous)
+        # Text is sung once per event, including events with stacked noteheads.
+        if index in lyrics:
+            lyric = ET.SubElement(note, "lyric", {"number": "1"})
+            if "syllabic" in lyrics[index]:
+                _child(lyric, "syllabic", lyrics[index]["syllabic"])
+            _child(lyric, "text", lyrics[index]["text"])
         tick += event_duration(bar, index)
     return tick
 
@@ -403,6 +415,12 @@ def export_xml(score) -> str:
     multipart = len(voices) > 1
     root = ET.Element("score-partwise", {"version": "4.0"})
     _child(ET.SubElement(root, "work"), "work-title", score["title"])
+    if score.get("artist"):
+        identity = ET.SubElement(root, "identification")
+        ET.SubElement(identity, "creator", {"type": "artist"}).text = score["artist"]
+    metadata = {k: score[k] for k in ("staffGroups", "voiceNames") if k in score}
+    if metadata:
+        add_xml_metadata(root, LAYOUT_FIELD, metadata)
     planned = {}
     for group in groups:
         if group[1].get("systemBreaks"):
@@ -413,14 +431,13 @@ def export_xml(score) -> str:
                 # Preserve those layout guides without advancing the part clocks.
                 planned[group[1]["id"]] = future
     joined = [bar["id"] for bar in score["measures"] if bar.get("joinPrevious")]
-    if planned or joined or score.get("sharedStaff"):
-        misc = ET.SubElement(ET.SubElement(root, "identification"), "miscellaneous")
-        if planned:
-            ET.SubElement(misc, "miscellaneous-field", {"name": PLANNED_BREAKS}).text = json.dumps(planned)
-        if joined:
-            ET.SubElement(misc, "miscellaneous-field", {"name": "scorelab.joined-lines.v1"}).text = json.dumps(joined)
-        if score.get("sharedStaff"):
-            ET.SubElement(misc, "miscellaneous-field", {"name": "scorelab.shared-staff.v1"}).text = "true"
+    if planned:
+        add_xml_metadata(root, PLANNED_BREAKS, planned)
+    if joined:
+        add_xml_metadata(root, "scorelab.joined-lines.v1", joined)
+    if score.get("sharedStaff"):
+        # Earlier releases consume this boolean directly from the field's JSON spelling.
+        add_xml_metadata(root, "scorelab.shared-staff.v1", True)
     part_list = ET.SubElement(root, "part-list")
     if multipart:
         group_start = ET.SubElement(part_list, "part-group", {"type": "start", "number": "1"})
@@ -430,7 +447,7 @@ def export_xml(score) -> str:
     for voice in voices:
         part_id = VOICE_PREFIX + str(voice) if multipart else "P1"
         declared = ET.SubElement(part_list, "score-part", {"id": part_id})
-        _child(declared, "part-name", f"Voice {voice}" if multipart else "Music")
+        _child(declared, "part-name", score.get("voiceNames", {}).get(str(voice), f"Voice {voice}" if multipart else "Music"))
         parts[voice] = ET.SubElement(root, "part", {"id": part_id})
     if multipart:
         ET.SubElement(part_list, "part-group", {"type": "stop", "number": "1"})
@@ -491,8 +508,8 @@ def export_xml(score) -> str:
                 _write_repeat(measure, False)
             elif group[1].get("openEnd"):
                 _child(ET.SubElement(measure, "barline", {"location": "right"}), "bar-style", "none")
-    if score.get("sharedStaff"):
-        merge_staff_voices(root)
+    if score.get("sharedStaff") or score.get("staffGroups"):
+        merge_staff_voices(root, score, voices)
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode()
 
@@ -579,9 +596,9 @@ def _read_attrs(node, state, initial):
         sign = _text(clef, "sign")
         line = _text(clef, "line", False)
         octave = _text(clef, "clef-octave-change", False)
-        if sign not in ("G", "F") or line not in (None, "2" if sign == "G" else "4") or octave not in (None, "0"):
-            raise ValueError("Use a standard treble or bass clef without an octave shift.")
-        state["clef"] = "bass" if sign == "F" else "treble"
+        if octave not in (None, "0"):
+            raise ValueError("Use a clef without an octave shift.")
+        state["clef"] = clef_from_xml(sign, line)
     key = _one(node, "key", False)
     if key is not None:
         _allowed(key, {"fifths", "mode"})
@@ -608,7 +625,7 @@ def _duration_ticks(node, divisions):
 
 
 def _read_note(note, state):
-    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "dot", "accidental", "stem", "staff", "beam", "tie", "notations", "time-modification", "chord"})
+    _allowed(note, {"pitch", "rest", "duration", "voice", "type", "dot", "accidental", "stem", "staff", "beam", "tie", "notations", "time-modification", "chord", "lyric"})
     if note.get("print-object") == "no" or any(name in note.attrib for name in ("attack", "release", "dynamics", "end-dynamics", "pizzicato")):
         raise ValueError("Hidden events and note playback overrides are unsupported.")
     if _text(note, "staff", False) not in (None, "1"):
@@ -683,7 +700,6 @@ def _read_part(part, voice):
         new_system = False
         open_end = False
         printed_meter = False
-        printed_clef = False
         repeats = set()
         expression = {"fermatas": [], "tempos": [], "tuplets": [], "noteheads": []}
         breaks = set()
@@ -697,7 +713,6 @@ def _read_part(part, voice):
                     if item.find("clef") is not None:
                         if cursor:
                             raise ValueError("Place a clef before the first event of its bar.")
-                        printed_clef = True
                     if item.find("time") is not None:
                         if cursor:
                             raise ValueError("Place a time signature before the first event of its bar.")
@@ -719,6 +734,11 @@ def _read_part(part, voice):
                     if padded:
                         raise ValueError("Use written rests for silence before a note within a part.")
                     token = _read_note(item, state)
+                    lyric = read_lyric(item)
+                    if lyric is not None:
+                        if item.find("chord") is not None:
+                            raise ValueError("Place lyrics on the first pitch of a stacked chord.")
+                        expression.setdefault("lyrics", []).append({"index": len(events), **lyric})
                     if item.find("chord") is not None:
                         if not events or token.startswith("R:") or events[-1].startswith("R:") or token.partition(":")[2] != events[-1].partition(":")[2]:
                             raise ValueError("Unsupported MusicXML chord: notes need a preceding pitched event with the same duration. Use independent voices for different durations.")
@@ -773,8 +793,8 @@ def _read_part(part, voice):
             raise ValueError("A tuplet must finish inside its bar.")
         if signature is None:
             signature = {name: state[name] for name in ("fifths", "beats", "beat_type")}
-        if printed_clef or index == 1:
-            expression["clef"] = state["clef"]
+        # A returning voice may have missed a printed clef during a gap.
+        expression["clef"] = state["clef"]
         measures.append({"id": bar_id, "tokens": events, "chords": chords, "newSystem": new_system,
                          "openEnd": open_end, "systemBreaks": sorted(breaks), "_repeats": repeats,
                          "_meter": (state["beats"], state["beat_type"]), "_printed_meter": printed_meter, **expression})
@@ -800,6 +820,9 @@ def import_xml(data: bytes) -> dict:
     # Ordinary part ids are independent of their displayed names. Our part ids also
     # preserve sparse lane numbers, e.g. voices 1 and 3 when voice 2 has no bars.
     native = all(re.fullmatch(VOICE_PREFIX + r"[1-9][0-9]*", pid) for pid in ids)
+    if native:
+        # Printed staff order can differ from canonical logical lane order.
+        ids.sort(key=lambda pid: int(pid[len(VOICE_PREFIX):]))
     voices = [int(pid[len(VOICE_PREFIX):]) for pid in ids] if native else list(range(1, len(ids) + 1))
     if voices[0] != 1 or voices != sorted(set(voices)):
         raise ValueError("Expected distinct voices in order from the first treble part.")
@@ -883,4 +906,20 @@ def import_xml(data: bytes) -> dict:
         primaries[mid]["joinPrevious"] = True
     title = root.findtext("work/work-title") or root.findtext("movement-title") or "Untitled score"
     shared = root.findtext("identification/miscellaneous/miscellaneous-field[@name='scorelab.shared-staff.v1']") == "true"
-    return validate_score({"title": title, **signature, "measures": measures, "spans": spans, "sharedStaff": shared, "clef": opening_clef})
+    metadata = xml_metadata(root, LAYOUT_FIELD, {})
+    if not isinstance(metadata, dict) or set(metadata) - {"staffGroups", "voiceNames"}:
+        raise ValueError("Invalid MusicXML ensemble metadata.")
+    if "voiceNames" not in metadata:
+        names = {}
+        declared = {part.get("id"): part for part in part_list.findall("score-part")}
+        for voice, pid in zip(voices, ids):
+            name = declared[pid].findtext("part-name")
+            if name and name not in ("Music", f"Voice {voice}"):
+                names[str(voice)] = name
+        if names:
+            metadata["voiceNames"] = names
+    # Prefer the credited artist. External scores frequently supply a composer instead.
+    artist = (root.findtext("identification/creator[@type='artist']") or
+              root.findtext("identification/creator[@type='composer']") or "")
+    return validate_score({"title": title, **signature, "measures": measures, "spans": spans,
+                           "sharedStaff": shared, "clef": opening_clef, "artist": artist, **metadata})

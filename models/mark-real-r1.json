@@ -1,0 +1,36 @@
+{
+  "checkpoint_sha256": "77e681793f75915d076fc5e01cc18a74e6599482283df1c02f97415b239cb64f",
+  "scope": "Seven manually chosen single-staff crops from five supplied example pages. This checks printed clefs, meters, chord text and fermatas only.",
+  "metric": "Exact label and x within 4.5% of crop width; greedy one-to-one matching by confidence.",
+  "counts": {
+    "clef": {
+      "expected": 9,
+      "matched": 5,
+      "extra": 0,
+      "recall": 0.556,
+      "precision": 1.0
+    },
+    "meter": {
+      "expected": 6,
+      "matched": 3,
+      "extra": 1,
+      "recall": 0.5,
+      "precision": 0.75
+    },
+    "chord": {
+      "expected": 10,
+      "matched": 0,
+      "extra": 1,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    "fermata": {
+      "expected": 2,
+      "matched": 1,
+      "extra": 0,
+      "recall": 0.5,
+      "precision": 1.0
+    }
+  },
+  "use": "Initial evaluation on original seven crops. Its aggregate performance motivated the chord-reader revision. See final report for longitudinal and fresh-page results."
+}

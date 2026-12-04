@@ -5,6 +5,7 @@ import json
 
 from app.notation import DURATIONS
 from app.clefs import bar_clefs
+from app.ensemble import physical_staves
 from app.expression import event_boundaries
 from app.voices import bar_duration, bar_meters, measure_groups, on_tick_grid, tick_number
 from scanner.dataset import HEIGHT, HORIZONTAL_STRIDE, MAX_STAFF_WIDTH, MIN_STAFF_HEIGHT, TOKEN_ID, required_ctc_steps
@@ -99,6 +100,8 @@ def describe_ranges(document, ranges):
     first_meter = meters[segments[0][1]]
     annotations = {"fifths": document["fifths"], **first_meter, "chords": chords, "spans": spans}
     markings = {}
+    staff_voices = {}
+    overlapping_voice = False
     for _, mid, start, end in segments:
         primary = groups[slot[mid]][1]
         marks = {}
@@ -109,10 +112,31 @@ def describe_ranges(document, ranges):
         if end == closing_ticks[slot[mid]] and primary.get("repeatEnd"):
             marks["repeatEnd"] = True
         bar = bars[order[mid]]
+        voice = bar.get("voice", 1)
+        group = groups[slot[mid]]
+        for staff in physical_staves(group, document.get("staffGroups"), document.get("sharedStaff")):
+            if voice in staff and len(staff) > 1:
+                staff_voices[mid] = staff
+                # A monophonic melody label cannot describe two visible streams of notes/rests.
+                overlapping_voice |= any(bar_duration(group[other]) > start for other in staff if other != voice)
+        lyrics = [lyric for lyric in bar.get("lyrics", []) if start <= bounds[mid][lyric["index"]] < end]
+        if lyrics:
+            # One crop can include several disjoint intervals from this measure.
+            previous = markings.get(mid, {}).get("lyrics", [])
+            marks["lyrics"] = previous + lyrics
+        # A staff snippet can omit marked notes elsewhere in the very same bar.
+        # Keep the original event index for cross-reference with its score revision.
         for key in ("fermatas", "tempos", "tuplets", "noteheads"):
-            if bar.get(key):
-                marks[key] = bar[key]
-        if clefs[mid] == "bass" or "clef" in bar:
+            for mark in bar.get(key, []):
+                if key == "tuplets":
+                    intersects = bounds[mid][mark["start"]] < end and start < bounds[mid][mark["end"]+1]
+                else:
+                    intersects = start <= bounds[mid][mark["index"]] < end
+                if intersects:
+                    kept = marks.setdefault(key, list(markings.get(mid, {}).get(key, [])))
+                    if mark not in kept:
+                        kept.append(mark)
+        if clefs[mid] != "treble" or "clef" in bar:
             marks["clef"] = clefs[mid]
         if marks:
             markings.setdefault(mid, {}).update(marks)
@@ -123,17 +147,21 @@ def describe_ranges(document, ranges):
         # Officially reviewed secondary parts carry their voice provenance in the manifest.
         # Existing primary-only labels keep their original fingerprints across an upgrade.
         annotations["voices"] = voices
+    if staff_voices:
+        annotations["staff_voices"] = staff_voices
     reason = None
     if has_empty:
         reason = "Transcribe the empty bar before using this mapping for training."
     elif len(set(voices.values())) > 1:
         reason = "The melody reader needs one voice per training crop."
+    elif overlapping_voice:
+        reason = "The melody reader needs one voice per training crop. This staff contains another written voice."
     elif has_gap:
         reason = "The melody reader needs one continuous passage per crop."
-    elif any(clefs[mid] == "bass" for _, mid, _, _ in segments):
-        reason = "The current scanner is trained for treble clef. Bass-clef passages can be entered manually."
-    elif any(any(bars[index].get(key) for key in ("fermatas", "tempos", "tuplets", "noteheads")) for index, _, _, _ in segments):
-        reason = "Performance markings are outside the reader vocabulary."
+    elif any(clefs[mid] != "treble" for _, mid, _, _ in segments):
+        reason = "Melody training currently uses treble clef labels. Checked symbols still contribute to staff-mark training."
+    elif any(any(m.get(key) for key in ("fermatas", "tempos", "tuplets", "noteheads")) for m in markings.values()):
+        reason = "This marked passage is outside the melody training vocabulary. Checked symbol boxes can still train the staff-mark reader."
     elif any(token not in TOKEN_ID for token in tokens):
         reason = "This passage contains notes or durations outside the reader vocabulary."
     # Only content that can affect this review participates in its signature.

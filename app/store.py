@@ -39,9 +39,11 @@ def initialize(root: Path):
         CREATE INDEX IF NOT EXISTS page_order ON pages(score_id, position);
         """)
         # Upgrade existing whole-bar links once, before the first score is opened.
+        from . import folders
         from .mappings import initialize_mappings
         from .score_delete import initialize_deletion_schema
         db.execute("BEGIN IMMEDIATE")
+        folders.initialize(db)
         initialize_deletion_schema(db)
         initialize_mappings(db)
 
@@ -68,9 +70,9 @@ def current(db, sid):
     row = db.execute(
         """SELECT s.id,s.title,s.revision,
                   COALESCE(s.parent,e.parent_id) AS parent,
-                  COALESCE(s.parent_revision,e.parent_revision) AS parent_revision,r.document
+                  COALESCE(s.parent_revision,e.parent_revision) AS parent_revision,r.document,f.folder_id
            FROM scores s LEFT JOIN detached_editions e ON e.score_id=s.id JOIN revisions r
-           ON r.score_id=s.id AND r.rev=s.revision WHERE s.id=?""", (sid,)
+           ON r.score_id=s.id AND r.rev=s.revision LEFT JOIN score_folders f ON f.score_id=s.id WHERE s.id=?""", (sid,)
     ).fetchone()
     if row is None:
         raise HTTPException(404, "Score not found.")
@@ -93,16 +95,23 @@ def detail(db, sid):
     anchors = active_anchors(db, sid, document)
     return {
         "id": sid, "title": row["title"], "revision": row["revision"],
-        "score": document, "pages": pages, "anchors": anchors, "mappings": list_mappings(db, sid),
+        "folder_id": row["folder_id"], "score": document, "pages": pages, "anchors": anchors, "mappings": list_mappings(db, sid),
         "parent_id": row["parent"], "parent_revision": row["parent_revision"],
     }
 
 
-def create(db, document, parent=None, parent_revision=None):
+def create(db, document, parent=None, parent_revision=None, *, folder_id=None):
     sid = new_id()
     db.execute("INSERT INTO scores VALUES (?,?,?,?,?)",
                (sid, document["title"], 1, parent, parent_revision))
     db.execute("INSERT INTO revisions VALUES (?,?,?)", (sid, 1, json.dumps(document)))
+    if folder_id is not None:
+        from .folders import assign
+        assign(db, sid, folder_id)
+    elif parent:
+        # Keep new editions alongside their source. Later moves remain independent.
+        db.execute("""INSERT INTO score_folders(score_id,folder_id)
+                      SELECT ?,folder_id FROM score_folders WHERE score_id=?""", (sid, parent))
     return detail(db, sid)
 
 
@@ -142,6 +151,7 @@ class MeasureMark:
 def measure_marks(doc):
     """Describe the written content on each bar, including arcs that pass over it."""
     from .voices import bar_meters, measure_groups
+    from .ensemble import physical_staves
     from .clefs import bar_clefs
     meters = bar_meters(doc)
     clefs = bar_clefs(doc)
@@ -171,10 +181,16 @@ def measure_marks(doc):
         if annotated:
             payload.append([chords, sorted(arcs[i])])
         signs = {key: primary[key] for key in ("meter", "repeatStart", "repeatEnd") if key in primary}
-        for key in ("fermatas", "tempos", "tuplets", "noteheads"):
+        # Legacy whole-bar anchors also need to reflect the voices sharing the staff.
+        group = groups[slots[bar["id"]]]
+        staff = next(staff for staff in physical_staves(group, doc.get("staffGroups"), doc.get("sharedStaff"))
+                     if bar.get("voice", 1) in staff)
+        if len(staff) > 1:
+            signs["staffVoices"] = staff
+        for key in ("fermatas", "tempos", "tuplets", "noteheads", "lyrics"):
             if bar.get(key):
                 signs[key] = bar[key]
-        if clefs[bar["id"]] == "bass" or "clef" in bar:
+        if clefs[bar["id"]] != "treble" or "clef" in bar:
             signs["clef"] = clefs[bar["id"]]
         if signs:
             payload.append(signs)

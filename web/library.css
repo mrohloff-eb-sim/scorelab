@@ -1,0 +1,24 @@
+/* Keep folder controls and score actions reachable at narrow desktop widths. */
+.library-controls {display:grid;gap:6px;margin:0 3px 14px;min-width:0}
+.library-controls input,.library-controls select {width:100%;min-width:0;border:1px solid #bfc6b6;background:var(--paper);border-radius:5px;font:inherit;font-size:12px;padding:7px 6px}
+.folder-actions,.score-library-actions {display:flex;flex-wrap:wrap;gap:5px}
+.folder-actions button,.score-move {border-radius:4px;padding:4px 5px;color:#425141;font:inherit;font-size:11px;text-align:left}
+.folder-actions button {border:1px solid #c9cfc1}
+.library .score-row {display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin-bottom:4px;border-bottom:1px solid #d5dacd;padding-bottom:3px;min-width:0}
+.library .score-item {max-width:100%;width:100%;padding:6px 6px 4px}
+.score-label {display:grid;gap:2px;min-width:0}
+.score-label span,.score-label small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.score-label small {font-size:11px;color:#53634e;font-weight:400}
+.score-library-actions {padding-left:2px}
+.score-library-actions .score-delete {padding:4px 5px}
+.library-empty {margin:8px 4px;font-size:12px;color:var(--muted)}
+@media(max-width:850px) {
+  .library {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px}
+  .library-controls {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;margin:0}
+  .library #score-list {grid-column:1/-1}
+  .library .score-row {width:145px;margin:0;border-bottom:0;border-right:1px solid #d5dacd;padding:0 4px 0 0}
+}
+@media(max-width:550px) {
+  .library-controls {grid-column:1/-1;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .folder-actions {grid-column:1/-1}
+}

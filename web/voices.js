@@ -113,6 +113,7 @@ export function removeVoiceBar(score, barId) {
     delete bar.tempos;
     delete bar.tuplets;
     delete bar.noteheads;
+    delete bar.lyrics;
     if (score.measures.length === 1) delete bar.newSystem;
     return bar;
   }
@@ -140,6 +141,11 @@ export function insertSlot(score,after,tokens=[]) {
   const position=score.measures.indexOf(group.bars.at(-1))+1;
   const primary={id:freshId(),tokens:after.voice ? [] : tokens};
   score.measures.splice(position,0,primary);
-  if(!after.voice)return primary;
-  return addVoice(score,primary.id,{id:freshId(),tokens},after.voice);
+  // A configured ensemble continues on every new bar, including bars inserted by a scan.
+  const configured = new Set(score.staffGroups?.flat() || []);
+  if (after.voice) configured.add(after.voice);
+  const lanes = [...configured].filter(n=>n>1).sort((a,b)=>a-b);
+  const voices = lanes.map(voice=>({id:freshId(), startWith:primary.id, voice, tokens:voice===after.voice ? tokens : []}));
+  score.measures.splice(position+1,0,...voices);
+  return voices.find(bar=>bar.voice===after.voice) || primary;
 }

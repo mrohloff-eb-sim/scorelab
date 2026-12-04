@@ -1,0 +1,348 @@
+{
+  "experiment": "synthetic-marked-staff-melody-adaptation-v1",
+  "config": {
+    "epochs": 3,
+    "seed": 1940300100,
+    "batch_size": 8,
+    "lr": 0.0002,
+    "device": "cpu",
+    "threads": 2,
+    "review_repeats": 1,
+    "augmentation": "none"
+  },
+  "parent_sha256": "229a1033cee00e49c93ec8b26c3b8acccce63bfff9a3eb349b3d785122591d50",
+  "candidate_sha256": "d0a2f3926b69ef8b83790cf8c228ee4a15198f333e7fdb0ad6a7881d9eedf212",
+  "manifest_sha256": "1cd99bb84cc26ceef7088516f0d2310f63302521e7d344c5cf02fda94e2b55c3",
+  "split_work_counts": {
+    "train": 256,
+    "val": 64,
+    "test": 128
+  },
+  "unique_work_count": 448,
+  "data": "one synthetic crop per token-sequence family; evaluation uses the held-out mark renderer font palette, which shares its built-in fallback with the training palette",
+  "torch_version": "2.8.0+cpu",
+  "selection": "minimize the sum of domain validation SERs, preferring legacy SER within 0.02 of the parent",
+  "acceptance": "marked token error must improve and mean domain SER must fall on validation and test; replay SER may rise by at most 0.02; bundled example must not worsen",
+  "parent_validation": {
+    "staves": 64,
+    "exact_staves": 33,
+    "reference_tokens": 436,
+    "token_edits": 53,
+    "symbol_error_rate": 0.12155963302752294,
+    "exact_staff_rate": 0.515625,
+    "groups": 64,
+    "by_source": {
+      "replay": {
+        "staves": 32,
+        "exact_staves": 23,
+        "reference_tokens": 308,
+        "token_edits": 14,
+        "symbol_error_rate": 0.045454545454545456,
+        "exact_staff_rate": 0.71875,
+        "groups": 32
+      },
+      "marked": {
+        "staves": 32,
+        "exact_staves": 10,
+        "reference_tokens": 128,
+        "token_edits": 39,
+        "symbol_error_rate": 0.3046875,
+        "exact_staff_rate": 0.3125,
+        "groups": 32
+      }
+    }
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "validation": {
+        "staves": 64,
+        "exact_staves": 48,
+        "reference_tokens": 436,
+        "token_edits": 23,
+        "symbol_error_rate": 0.052752293577981654,
+        "exact_staff_rate": 0.75,
+        "groups": 64,
+        "by_source": {
+          "replay": {
+            "staves": 32,
+            "exact_staves": 20,
+            "reference_tokens": 308,
+            "token_edits": 19,
+            "symbol_error_rate": 0.06168831168831169,
+            "exact_staff_rate": 0.625,
+            "groups": 32
+          },
+          "marked": {
+            "staves": 32,
+            "exact_staves": 28,
+            "reference_tokens": 128,
+            "token_edits": 4,
+            "symbol_error_rate": 0.03125,
+            "exact_staff_rate": 0.875,
+            "groups": 32
+          }
+        }
+      }
+    },
+    {
+      "epoch": 2,
+      "validation": {
+        "staves": 64,
+        "exact_staves": 50,
+        "reference_tokens": 436,
+        "token_edits": 19,
+        "symbol_error_rate": 0.04357798165137615,
+        "exact_staff_rate": 0.78125,
+        "groups": 64,
+        "by_source": {
+          "replay": {
+            "staves": 32,
+            "exact_staves": 20,
+            "reference_tokens": 308,
+            "token_edits": 17,
+            "symbol_error_rate": 0.05519480519480519,
+            "exact_staff_rate": 0.625,
+            "groups": 32
+          },
+          "marked": {
+            "staves": 32,
+            "exact_staves": 30,
+            "reference_tokens": 128,
+            "token_edits": 2,
+            "symbol_error_rate": 0.015625,
+            "exact_staff_rate": 0.9375,
+            "groups": 32
+          }
+        }
+      }
+    },
+    {
+      "epoch": 3,
+      "validation": {
+        "staves": 64,
+        "exact_staves": 50,
+        "reference_tokens": 436,
+        "token_edits": 19,
+        "symbol_error_rate": 0.04357798165137615,
+        "exact_staff_rate": 0.78125,
+        "groups": 64,
+        "by_source": {
+          "replay": {
+            "staves": 32,
+            "exact_staves": 21,
+            "reference_tokens": 308,
+            "token_edits": 16,
+            "symbol_error_rate": 0.05194805194805195,
+            "exact_staff_rate": 0.65625,
+            "groups": 32
+          },
+          "marked": {
+            "staves": 32,
+            "exact_staves": 29,
+            "reference_tokens": 128,
+            "token_edits": 3,
+            "symbol_error_rate": 0.0234375,
+            "exact_staff_rate": 0.90625,
+            "groups": 32
+          }
+        }
+      }
+    }
+  ],
+  "selected_epoch": 2,
+  "parent_test": {
+    "staves": 128,
+    "exact_staves": 69,
+    "reference_tokens": 808,
+    "token_edits": 88,
+    "symbol_error_rate": 0.10891089108910891,
+    "exact_staff_rate": 0.5390625,
+    "groups": 128,
+    "by_source": {
+      "replay": {
+        "staves": 64,
+        "exact_staves": 53,
+        "reference_tokens": 552,
+        "token_edits": 14,
+        "symbol_error_rate": 0.025362318840579712,
+        "exact_staff_rate": 0.828125,
+        "groups": 64
+      },
+      "marked": {
+        "staves": 64,
+        "exact_staves": 16,
+        "reference_tokens": 256,
+        "token_edits": 74,
+        "symbol_error_rate": 0.2890625,
+        "exact_staff_rate": 0.25,
+        "groups": 64
+      }
+    }
+  },
+  "selected_test": {
+    "staves": 128,
+    "exact_staves": 109,
+    "reference_tokens": 808,
+    "token_edits": 26,
+    "symbol_error_rate": 0.03217821782178218,
+    "exact_staff_rate": 0.8515625,
+    "groups": 128,
+    "by_source": {
+      "replay": {
+        "staves": 64,
+        "exact_staves": 48,
+        "reference_tokens": 552,
+        "token_edits": 22,
+        "symbol_error_rate": 0.03985507246376811,
+        "exact_staff_rate": 0.75,
+        "groups": 64
+      },
+      "marked": {
+        "staves": 64,
+        "exact_staves": 61,
+        "reference_tokens": 256,
+        "token_edits": 4,
+        "symbol_error_rate": 0.015625,
+        "exact_staff_rate": 0.953125,
+        "groups": 64
+      }
+    }
+  },
+  "parent_example": {
+    "reference": [
+      "G4:q",
+      "D4:q",
+      "D4:e",
+      "F5:q",
+      "E4:e",
+      "|"
+    ],
+    "prediction": [
+      "G4:q",
+      "D4:q",
+      "D4:e",
+      "F5:q",
+      "E4:e",
+      "|"
+    ],
+    "token_edits": 0,
+    "exact_staves": 1,
+    "staves": 1
+  },
+  "selected_example": {
+    "reference": [
+      "G4:q",
+      "D4:q",
+      "D4:e",
+      "F5:q",
+      "E4:e",
+      "|"
+    ],
+    "prediction": [
+      "G4:q",
+      "D4:q",
+      "D4:e",
+      "F5:q",
+      "E4:e",
+      "|"
+    ],
+    "token_edits": 0,
+    "exact_staves": 1,
+    "staves": 1
+  },
+  "accepted": true,
+  "corpus_png_sha256": "e6a5b263e34bb022c5f9ad686ab2df9e05ffc3332f02e1c4e9e680abee5143e4",
+  "pillow_version": "13.0.0",
+  "integration": {
+    "mark_checkpoint_sha256": "df2e368e4d5976e5496e7ac3607c2b49f5605a3dae24603071f18ff8875b45ff",
+    "inference_source_sha256": {
+      "scanner/mark_reader.py": "91b2db9cb1db71714691cb93e02471dcab8b3cea6d465cbb2071aaf6a1728ac3",
+      "scanner/layout.py": "f327d75b401bc7bcb34ee674301aee571c40452eb3242f57b20b37d4547aaf5f",
+      "scanner/scan_context.py": "d6f7259fae492ad819d09a61701e19aea695d6d989f2e92f343abf83f0d20705",
+      "scanner/infer.py": "f59a5e812683d5b05d7482af0b961d7f2c09361e26149ca6d352d2d66bc57c48",
+      "scanner/dataset.py": "d8d6e7396f34c7e94b01dd68479ae5b309271e5466ebb3631c2633f503e63caa",
+      "scanner/model.py": "4528b44f23fdd3bcc87b8f9cec2af10bf31568a9982acfaedc9cdf26a615677c"
+    },
+    "scores": {
+      "replay": {
+        "parent": {
+          "staves": 64,
+          "reference_tokens": 552,
+          "token_edits": 14,
+          "exact_staves": 53,
+          "symbol_error_rate": 0.025362318840579712
+        },
+        "adapted": {
+          "staves": 64,
+          "reference_tokens": 552,
+          "token_edits": 21,
+          "exact_staves": 48,
+          "symbol_error_rate": 0.03804347826086957
+        },
+        "routed": {
+          "staves": 64,
+          "reference_tokens": 552,
+          "token_edits": 15,
+          "exact_staves": 52,
+          "symbol_error_rate": 0.02717391304347826
+        }
+      },
+      "marked": {
+        "parent": {
+          "staves": 64,
+          "reference_tokens": 256,
+          "token_edits": 63,
+          "exact_staves": 20,
+          "symbol_error_rate": 0.24609375
+        },
+        "adapted": {
+          "staves": 64,
+          "reference_tokens": 256,
+          "token_edits": 5,
+          "exact_staves": 60,
+          "symbol_error_rate": 0.01953125
+        },
+        "routed": {
+          "staves": 64,
+          "reference_tokens": 256,
+          "token_edits": 8,
+          "exact_staves": 58,
+          "symbol_error_rate": 0.03125
+        }
+      },
+      "bundled_example": {
+        "parent": {
+          "staves": 1,
+          "reference_tokens": 6,
+          "token_edits": 0,
+          "exact_staves": 1,
+          "symbol_error_rate": 0.0
+        },
+        "adapted": {
+          "staves": 1,
+          "reference_tokens": 6,
+          "token_edits": 0,
+          "exact_staves": 1,
+          "symbol_error_rate": 0.0
+        },
+        "routed": {
+          "staves": 1,
+          "reference_tokens": 6,
+          "token_edits": 0,
+          "exact_staves": 1,
+          "symbol_error_rate": 0.0
+        }
+      }
+    },
+    "routed_to_adapted": {
+      "replay": 10,
+      "marked": 61,
+      "bundled_example": 0
+    },
+    "stage": "raw crop -> detected marks -> accessory ink repair -> CTC -> header filter; before meter fitting",
+    "labels": "treble-coordinate staff positions; sounding pitch uses the editor's separately confirmed clef",
+    "policy": "bundled default only; accept mark confidence >= 0.80 and chord/fermata, non-treble clef, or meter outside the replay generator's 2/4, 3/4, 4/4, 3/8, 6/8",
+    "vocabulary": "same fixed CTC vocabulary and durations as the parent"
+  }
+}

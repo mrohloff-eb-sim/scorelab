@@ -117,7 +117,7 @@ class NotationTests(TestCase):
             (".//note", "<chord/>"),
             (".//note", '<tie type="start"/>'),
             (".//note", "<dot/>"),
-            (".//note", "<lyric><text>la</text></lyric>"),
+            (".//note", "<lyric><text>la</text><elision> </elision><text>da</text></lyric>"),
             (".//measure", "<harmony/>"),
             (".//measure", '<barline><ending number="1" type="start"/></barline>'),
             (".//attributes", "<transpose><chromatic>-2</chromatic></transpose>"),

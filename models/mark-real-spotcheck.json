@@ -1,0 +1,855 @@
+{
+  "checkpoint_sha256": "df2e368e4d5976e5496e7ac3607c2b49f5605a3dae24603071f18ff8875b45ff",
+  "source_sha256": {
+    "scanner/mark_reader.py": "91b2db9cb1db71714691cb93e02471dcab8b3cea6d465cbb2071aaf6a1728ac3",
+    "scanner/layout.py": "f327d75b401bc7bcb34ee674301aee571c40452eb3242f57b20b37d4547aaf5f"
+  },
+  "scope": "Detected printed clefs, time signatures, chord symbols and fermatas on manually selected staff crops.",
+  "metric": "Exact label and x within 4.5% of crop width; greedy one-to-one matching by confidence.",
+  "original": {
+    "use": "Seven crops from five works. Initial aggregate scores motivated a second training pass. Repeat measurement on these crops is a regression check.",
+    "counts": {
+      "clef": {
+        "expected": 9,
+        "matched": 6,
+        "extra": 0,
+        "recall": 0.667,
+        "precision": 1.0
+      },
+      "meter": {
+        "expected": 6,
+        "matched": 4,
+        "extra": 0,
+        "recall": 0.667,
+        "precision": 1.0
+      },
+      "chord": {
+        "expected": 10,
+        "matched": 8,
+        "extra": 1,
+        "recall": 0.8,
+        "precision": 0.889
+      },
+      "fermata": {
+        "expected": 2,
+        "matched": 2,
+        "extra": 0,
+        "recall": 1.0,
+        "precision": 1.0
+      }
+    },
+    "cases": [
+      {
+        "file": "BhASOtUg.jpg",
+        "staff": "first staff",
+        "crop": [
+          0,
+          598,
+          1390,
+          820
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.02
+          ],
+          [
+            "meter",
+            "4/4",
+            0.09
+          ],
+          [
+            "chord",
+            "D",
+            0.114
+          ],
+          [
+            "chord",
+            "G",
+            0.354
+          ],
+          [
+            "chord",
+            "D",
+            0.495
+          ],
+          [
+            "chord",
+            "A",
+            0.574
+          ],
+          [
+            "chord",
+            "D",
+            0.679
+          ],
+          [
+            "chord",
+            "A",
+            0.798
+          ],
+          [
+            "chord",
+            "D",
+            0.86
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.021583,
+            "box": [
+              0.003597,
+              0.247748,
+              0.039568,
+              0.797297
+            ],
+            "confidence": 0.849
+          },
+          {
+            "kind": "meter",
+            "value": "4/4",
+            "x": 0.089568,
+            "box": [
+              0.078417,
+              0.364865,
+              0.100719,
+              0.653153
+            ],
+            "confidence": 0.788
+          },
+          {
+            "kind": "chord",
+            "value": "D",
+            "x": 0.115108,
+            "box": [
+              0.115108,
+              0.144144,
+              0.133813,
+              0.274775
+            ],
+            "confidence": 0.94
+          },
+          {
+            "kind": "chord",
+            "value": "G",
+            "x": 0.352518,
+            "box": [
+              0.352518,
+              0.112613,
+              0.371223,
+              0.252252
+            ],
+            "confidence": 0.794
+          },
+          {
+            "kind": "chord",
+            "value": "A",
+            "x": 0.571942,
+            "box": [
+              0.571942,
+              0.103604,
+              0.589928,
+              0.234234
+            ],
+            "confidence": 0.826
+          },
+          {
+            "kind": "chord",
+            "value": "D",
+            "x": 0.676978,
+            "box": [
+              0.676978,
+              0.085586,
+              0.693525,
+              0.216216
+            ],
+            "confidence": 0.928
+          },
+          {
+            "kind": "chord",
+            "value": "A",
+            "x": 0.798561,
+            "box": [
+              0.798561,
+              0.076577,
+              0.815108,
+              0.198198
+            ],
+            "confidence": 0.857
+          },
+          {
+            "kind": "chord",
+            "value": "D",
+            "x": 0.861151,
+            "box": [
+              0.861151,
+              0.067568,
+              0.876259,
+              0.198198
+            ],
+            "confidence": 0.905
+          }
+        ],
+        "missed": [
+          [
+            "chord",
+            "D",
+            0.495
+          ]
+        ]
+      },
+      {
+        "file": "QPojHTbY.jpg",
+        "staff": "first violin staff",
+        "crop": [
+          107,
+          245,
+          1408,
+          391
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.035
+          ],
+          [
+            "meter",
+            "3/4",
+            0.078
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.038816,
+            "box": [
+              0.027671,
+              0.280822,
+              0.049962,
+              0.876712
+            ],
+            "confidence": 0.821
+          }
+        ],
+        "missed": [
+          [
+            "meter",
+            "3/4",
+            0.078
+          ]
+        ]
+      },
+      {
+        "file": "dUeqLfnA.jpg",
+        "staff": "first upper staff",
+        "crop": [
+          138,
+          271,
+          1400,
+          458
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.04
+          ],
+          [
+            "meter",
+            "4/4",
+            0.098
+          ]
+        ],
+        "predictions": [],
+        "missed": [
+          [
+            "clef",
+            "treble",
+            0.04
+          ],
+          [
+            "meter",
+            "4/4",
+            0.098
+          ]
+        ]
+      },
+      {
+        "file": "dUeqLfnA.jpg",
+        "staff": "first lower staff",
+        "crop": [
+          138,
+          465,
+          1400,
+          584
+        ],
+        "truth": [
+          [
+            "clef",
+            "bass",
+            0.04
+          ],
+          [
+            "meter",
+            "4/4",
+            0.098
+          ],
+          [
+            "clef",
+            "treble",
+            0.815
+          ],
+          [
+            "clef",
+            "bass",
+            0.955
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "bass",
+            "x": 0.040016,
+            "box": [
+              0.027734,
+              0.260504,
+              0.052298,
+              0.554622
+            ],
+            "confidence": 0.752
+          },
+          {
+            "kind": "meter",
+            "value": "4/4",
+            "x": 0.098257,
+            "box": [
+              0.091918,
+              0.260504,
+              0.104596,
+              0.596639
+            ],
+            "confidence": 0.678
+          }
+        ],
+        "missed": [
+          [
+            "clef",
+            "treble",
+            0.815
+          ],
+          [
+            "clef",
+            "bass",
+            0.955
+          ]
+        ]
+      },
+      {
+        "file": "iAh5xygn.jpg",
+        "staff": "first upper staff with chord diagrams",
+        "crop": [
+          127,
+          265,
+          1433,
+          456
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.036
+          ],
+          [
+            "meter",
+            "4/4",
+            0.099
+          ],
+          [
+            "chord",
+            "Ab",
+            0.117
+          ],
+          [
+            "chord",
+            "Db/Ab",
+            0.331
+          ],
+          [
+            "chord",
+            "Ab",
+            0.76
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.038668,
+            "box": [
+              0.029862,
+              0.492147,
+              0.047473,
+              0.848168
+            ],
+            "confidence": 0.902
+          },
+          {
+            "kind": "meter",
+            "value": "4/4",
+            "x": 0.101838,
+            "box": [
+              0.095712,
+              0.570681,
+              0.107963,
+              0.764398
+            ],
+            "confidence": 0.724
+          },
+          {
+            "kind": "chord",
+            "value": "Ab",
+            "x": 0.117917,
+            "box": [
+              0.117917,
+              0.099476,
+              0.134763,
+              0.198953
+            ],
+            "confidence": 0.859
+          },
+          {
+            "kind": "chord",
+            "value": "Ab",
+            "x": 0.767994,
+            "box": [
+              0.767994,
+              0.094241,
+              0.784839,
+              0.193717
+            ],
+            "confidence": 0.774
+          }
+        ],
+        "missed": [
+          [
+            "chord",
+            "Db/Ab",
+            0.331
+          ]
+        ]
+      },
+      {
+        "file": "0MALeqFY.jpg",
+        "staff": "horn staff beginning at bar 16",
+        "crop": [
+          133,
+          860,
+          1388,
+          1015
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.034
+          ],
+          [
+            "fermata",
+            "fermata",
+            0.403
+          ],
+          [
+            "meter",
+            "4/4",
+            0.498
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.034661,
+            "box": [
+              0.027092,
+              0.406452,
+              0.042231,
+              0.76129
+            ],
+            "confidence": 0.704
+          },
+          {
+            "kind": "fermata",
+            "value": "fermata",
+            "x": 0.401992,
+            "box": [
+              0.394422,
+              0.141935,
+              0.409562,
+              0.219355
+            ],
+            "confidence": 0.713
+          },
+          {
+            "kind": "meter",
+            "value": "4/4",
+            "x": 0.495219,
+            "box": [
+              0.49004,
+              0.490323,
+              0.500398,
+              0.670968
+            ],
+            "confidence": 0.688
+          }
+        ],
+        "missed": []
+      },
+      {
+        "file": "0MALeqFY.jpg",
+        "staff": "upper piano staff beginning at bar 20",
+        "crop": [
+          133,
+          1142,
+          1388,
+          1303
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.04
+          ],
+          [
+            "fermata",
+            "fermata",
+            0.337
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.042231,
+            "box": [
+              0.031076,
+              0.310559,
+              0.053386,
+              0.813665
+            ],
+            "confidence": 0.712
+          },
+          {
+            "kind": "chord",
+            "value": "A",
+            "x": 0.056574,
+            "box": [
+              0.056574,
+              0.118012,
+              0.070916,
+              0.242236
+            ],
+            "confidence": 0.854
+          },
+          {
+            "kind": "fermata",
+            "value": "fermata",
+            "x": 0.338247,
+            "box": [
+              0.326693,
+              0.111801,
+              0.349801,
+              0.223602
+            ],
+            "confidence": 0.811
+          }
+        ],
+        "missed": []
+      }
+    ]
+  },
+  "fresh": {
+    "use": "Two crops from two additional works excluded from training and development. The labels and crops were fixed before the final evaluation. Both are photographed songbook pages.",
+    "counts": {
+      "clef": {
+        "expected": 2,
+        "matched": 2,
+        "extra": 0,
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "meter": {
+        "expected": 1,
+        "matched": 0,
+        "extra": 0,
+        "recall": 0.0,
+        "precision": null
+      },
+      "chord": {
+        "expected": 10,
+        "matched": 10,
+        "extra": 0,
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "fermata": {
+        "expected": 0,
+        "matched": 0,
+        "extra": 0,
+        "recall": null,
+        "precision": null
+      }
+    },
+    "cases": [
+      {
+        "file": "OLixl1as.jpg",
+        "staff": "first staff",
+        "crop": [
+          54,
+          537,
+          1395,
+          760
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.041
+          ],
+          [
+            "meter",
+            "2/4",
+            0.095
+          ],
+          [
+            "chord",
+            "G",
+            0.188
+          ],
+          [
+            "chord",
+            "C",
+            0.563
+          ],
+          [
+            "chord",
+            "G",
+            0.692
+          ],
+          [
+            "chord",
+            "D",
+            0.759
+          ],
+          [
+            "chord",
+            "G",
+            0.857
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.043997,
+            "box": [
+              0.027591,
+              0.29148,
+              0.060403,
+              0.802691
+            ],
+            "confidence": 0.55
+          },
+          {
+            "kind": "chord",
+            "value": "G",
+            "x": 0.188665,
+            "box": [
+              0.188665,
+              0.188341,
+              0.203579,
+              0.309417
+            ],
+            "confidence": 0.838
+          },
+          {
+            "kind": "chord",
+            "value": "C",
+            "x": 0.563013,
+            "box": [
+              0.563013,
+              0.161435,
+              0.578673,
+              0.286996
+            ],
+            "confidence": 0.911
+          },
+          {
+            "kind": "chord",
+            "value": "G",
+            "x": 0.692767,
+            "box": [
+              0.692767,
+              0.147982,
+              0.708427,
+              0.273543
+            ],
+            "confidence": 0.88
+          },
+          {
+            "kind": "chord",
+            "value": "D",
+            "x": 0.759881,
+            "box": [
+              0.759881,
+              0.147982,
+              0.775541,
+              0.264574
+            ],
+            "confidence": 0.911
+          },
+          {
+            "kind": "chord",
+            "value": "G",
+            "x": 0.856823,
+            "box": [
+              0.856823,
+              0.143498,
+              0.872483,
+              0.264574
+            ],
+            "confidence": 0.873
+          }
+        ],
+        "missed": [
+          [
+            "meter",
+            "2/4",
+            0.095
+          ]
+        ]
+      },
+      {
+        "file": "xjdHP7sU.jpg",
+        "staff": "second staff",
+        "crop": [
+          0,
+          816,
+          1412,
+          1056
+        ],
+        "truth": [
+          [
+            "clef",
+            "treble",
+            0.02
+          ],
+          [
+            "chord",
+            "F",
+            0.421
+          ],
+          [
+            "chord",
+            "C",
+            0.648
+          ],
+          [
+            "chord",
+            "F",
+            0.716
+          ],
+          [
+            "chord",
+            "G",
+            0.783
+          ],
+          [
+            "chord",
+            "C",
+            0.875
+          ]
+        ],
+        "predictions": [
+          {
+            "kind": "clef",
+            "value": "treble",
+            "x": 0.022663,
+            "box": [
+              0.00779,
+              0.233333,
+              0.037535,
+              0.7375
+            ],
+            "confidence": 0.706
+          },
+          {
+            "kind": "chord",
+            "value": "F",
+            "x": 0.421388,
+            "box": [
+              0.421388,
+              0.141667,
+              0.432011,
+              0.254167
+            ],
+            "confidence": 0.933
+          },
+          {
+            "kind": "chord",
+            "value": "C",
+            "x": 0.648017,
+            "box": [
+              0.648017,
+              0.133333,
+              0.663598,
+              0.25
+            ],
+            "confidence": 0.872
+          },
+          {
+            "kind": "chord",
+            "value": "F",
+            "x": 0.716006,
+            "box": [
+              0.716006,
+              0.133333,
+              0.727337,
+              0.245833
+            ],
+            "confidence": 0.946
+          },
+          {
+            "kind": "chord",
+            "value": "G",
+            "x": 0.783286,
+            "box": [
+              0.783286,
+              0.129167,
+              0.798867,
+              0.241667
+            ],
+            "confidence": 0.889
+          },
+          {
+            "kind": "chord",
+            "value": "C",
+            "x": 0.874646,
+            "box": [
+              0.874646,
+              0.125,
+              0.889518,
+              0.241667
+            ],
+            "confidence": 0.913
+          }
+        ],
+        "missed": []
+      }
+    ]
+  }
+}

@@ -46,12 +46,25 @@ class ClefTests(unittest.TestCase):
         self.assertNotEqual(before['upper'],measure_marks(score)['upper'])
         info=describe_ranges(score,[{'measure_id':'upper','start':0,'end':16}])
         self.assertFalse(info['training_eligible'])
-        self.assertIn('treble clef',info['training_reason'])
+        self.assertIn('one voice',info['training_reason'])
+        self.assertEqual(info['annotations']['bar_markings']['upper']['clef'],'bass')
         score.pop('clef')
         score['measures'][1]['clef']='bass'
         with self.assertRaisesRegex(ValueError,'same clef'):
             validate_score(score)
         score.pop('sharedStaff')
-        score['clef']='alto'
-        with self.assertRaisesRegex(ValueError,'treble or bass'):
+        score['clef']='percussion'
+        with self.assertRaisesRegex(ValueError,'treble, bass, alto or tenor'):
             validate_score(score)
+
+    def test_c_clefs_use_the_correct_staff_line_and_survive_transposition(self):
+        for name, line in [('alto','3'), ('tenor','4')]:
+            score = photograph_rhythm()
+            score.update(clef=name, staffGroups=[[1,2]])
+            del score['sharedStaff']
+            xml = ET.fromstring(export_xml(score))
+            clef = xml.find('part/measure/attributes/clef')
+            self.assertEqual((clef.findtext('sign'), clef.findtext('line')), ('C',line))
+            self.assertEqual(import_xml(ET.tostring(xml)), score)
+            self.assertEqual(transpose(transpose(score, 1, 2), -1, -2), score)
+            self.assertEqual(bar_clefs(score), {'upper':name,'lower':name})

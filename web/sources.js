@@ -1,3 +1,4 @@
+import {renderMarkReview} from './scan-marks.js';
 import {boundaries, covers, describeRange, matchScan, orderedRanges, sourceBarIndex, wholeBar, wholeScanTargets} from './region-ranges.js';
 
 /* The inspector keeps scan-space coordinates independent of the displayed image size. */
@@ -16,6 +17,8 @@ export class SourcePanel {
     this.actions = actions;
     this.tab = 'source';
     this.pageId = null;
+    this.markRows = [];
+    this.markScan = null;
     this.region = null;
     this.drawing = false;
     this.generation = 0;
@@ -56,6 +59,8 @@ export class SourcePanel {
   currentBar() { return this.detail.score.measures.find(bar => bar.id === this.actions.measureId()) || this.detail.score.measures[0]; }
 
   clearRegion() {
+    this.markRows = [];
+    this.markScan = null;
     this.region = null;
     this.preview = null;
     this.mappingId = null;
@@ -74,6 +79,8 @@ export class SourcePanel {
     this.savedGeometry = this.geometry(mapping);
     this.pageId = mapping.page_id;
     this.region = [...mapping.box];
+    this.markScan = null;
+    this.markRows = (mapping.mark_labels || []).map(mark=>({...mark,checked:true,x:(mark.box[0]+mark.box[2])/2}));
     this.ranges = mapping.ranges.map(r => ({...r}));
     this.autoRange = false;
     this.dirty = false;
@@ -177,7 +184,7 @@ export class SourcePanel {
       this.run(() => this.files(event.dataTransfer.files));
     };
     root.append(drop);
-    if(!this.detail.pages.length)root.append(el('p','MusicXML import supports treble and bass clefs, voices, chord notes and rests.','hint'));
+    if(!this.detail.pages.length)root.append(el('p','MusicXML import supports treble, bass, alto and tenor clefs, voices, chord notes and rests.','hint'));
     if (!this.detail.pages.length) return;
     const pages = this.detail.pages, page = pages.find(p => p.id === this.pageId) || pages[0];
     root.append(el('div', 'Source pages', 'source-label'));
@@ -241,12 +248,21 @@ export class SourcePanel {
     else if (!this.region) root.append(el('p','Select a detected staff or draw a box around a passage.','hint'));
     if (!this.region) return;
     this.renderRanges(root);
+    tools.append(this.button(this.drawing==='mark'?'Cancel marking':'Mark a missed symbol',()=>{
+      this.drawing=this.drawing==='mark'?false:'mark';this.render();
+    }));
+    if(this.drawing==='mark')root.append(el('p','Draw a tight box around one symbol inside the selected crop.','hint'));
     const scan=this.button('Scan selected region',async()=>{
       const savedPage=this.pageId, savedBox=this.region?.join(',');
       const targets=[...new Set(this.ranges.map(range=>range.measure_id))];
       const result=await this.actions.recognize(page.id,this.region,targets);
       if(this.pageId!==savedPage || this.region?.join(',')!==savedBox)return;
+      this.markScan=result;
       this.preview=result;
+      const saved=this.markRows.filter(row=>row.checked);
+      // A repeat scan preserves the user's already confirmed boxes and corrections.
+      this.markRows=[...saved,...(result.marks || []).filter(mark=>!saved.some(row=>row.kind===mark.kind &&
+        row.box.every((v,i)=>Math.abs(v-mark.box[i])<0.01))).map(mark=>({...mark,checked:false}))];
       if(!this.mappingId && result.tokens?.length){
         const matches=matchScan(this.detail.score,result);
         this.preview.matches=matches;
@@ -265,6 +281,7 @@ export class SourcePanel {
         const meters=(this.preview.meters || [this.detail.score]).map(m=>m.beats+'/'+m.beat_type);
         p.append(el('p','Bar divisions follow '+[...new Set(meters)].join(', ')+'.','hint'));
       }
+      for(const warning of this.preview.warnings || [])p.append(el('p',warning,'hint'));
       const matches=this.preview.matches;
       if(matches?.count===0)p.append(el('p','No exact match in the score. Set the passage manually or apply the suggestion.','hint'));
       if(matches?.count) {
@@ -310,6 +327,7 @@ export class SourcePanel {
       }
       root.append(p);
     }
+    renderMarkReview(this,root);
     const opt=el('label',undefined,'opt');
     const check=el('input');check.type='checkbox';check.checked=this.consent;
     check.onchange=()=>{this.consent=check.checked; this.dirty=true;};
@@ -317,12 +335,14 @@ export class SourcePanel {
     const save = async verified => {
       const result = await this.actions.saveMapping(this.mappingId,{
         page_id:this.pageId, box:[...this.region], ranges:orderedRanges(this.detail.score,this.ranges),
+        mark_labels:this.markRows.filter(row=>row.checked).map(({kind,value,box})=>({kind,value,box})),
         verified, consent:verified && this.consent, version:this.mappingId ? this.mappingVersion : undefined
       });
       this.loadMapping(result);this.render();
       const status = !verified ? 'Draft mapping saved.' : !this.consent ? 'Source region verified.'
         : result.training_eligible ? 'Source region verified and added to training.' : 'Source region verified. '+(result.training_reason || 'This passage cannot be used for training.');
-      this.actions.notice(status);
+      const count=result.verified && result.consent ? result.mark_labels?.length : 0;
+      this.actions.notice(status+(count?' '+count+' checked staff markings contributed.':''));
     };
     const buttons=el('div',undefined,'actionset');
     const draft=this.button('Save as draft',()=>save(false));
@@ -481,6 +501,17 @@ export class SourcePanel {
       r.onclick=select;r.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}};
     });
     if(this.region)rect(this.region,true).setAttribute('pointer-events','none');
+    if(this.region && !this.drawing){
+      const [x0,y0,x1,y1]=this.region;
+      for(const [i,mark] of this.markRows.entries()){
+        const [l,t,r,b]=mark.box, x=x0+l*(x1-x0), y=y0+t*(y1-y0);
+        const outline=rect([x,y,x0+r*(x1-x0),y0+b*(y1-y0)],false);
+        outline.setAttribute('pointer-events','none');outline.setAttribute('stroke','#b54f11');
+        const text=document.createElementNS(SVG,'text');text.setAttribute('x',x);
+        text.setAttribute('y',Math.max(10,y-2));text.setAttribute('font-size',Math.max(10,(y1-y0)*0.12));
+        text.setAttribute('pointer-events','none');text.setAttribute('fill','#963e0d');text.textContent=i+1;svg.append(text);
+      }
+    }
     if(!this.drawing)return;
     const point=e=>{
       const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
@@ -495,8 +526,16 @@ export class SourcePanel {
       outline?.remove();outline=rect(box,true);
     };
     svg.onpointerup=()=>{
-      if(box && box[2]-box[0]>=5 && box[3]-box[1]>=5) {
-        if(this.drawing==='edit'){this.region=box;this.preview=null;this.dirty=true;this.drawing=false;}
+      if(box && box[2]-box[0]>=(this.drawing==='mark'?2:5) && box[3]-box[1]>=(this.drawing==='mark'?2:5)) {
+        if(this.drawing==='mark'){
+          const [l,t,r,b]=this.region;
+          if(box[0]<l || box[1]<t || box[2]>r || box[3]>b)this.actions.notice('Draw the symbol inside the selected crop.');
+          else {
+            const norm=[(box[0]-l)/(r-l),(box[1]-t)/(b-t),(box[2]-l)/(r-l),(box[3]-t)/(b-t)];
+            this.markRows.push({kind:'chord',value:'',box:norm,x:norm[0],manual:true,checked:false});
+            this.dirty=true;this.drawing=false;
+          }
+        } else if(this.drawing==='edit'){this.region=box;this.markRows=[];this.markScan=null;this.preview=null;this.dirty=true;this.drawing=false;}
         else this.newCrop(box);
       }
       this.render();

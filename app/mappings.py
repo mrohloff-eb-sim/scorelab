@@ -22,11 +22,19 @@ class BarRange(BaseModel):
     barline: StrictBool | None = None
 
 
+class ReviewedMark(BaseModel):
+    # Coordinates are fractions of the exact crop saved with this review.
+    kind: str = Field(max_length=8)
+    value: str = Field(min_length=1, max_length=64)
+    box: list[StrictInt | StrictFloat] = Field(min_length=4, max_length=4)
+
+
 class MappingInput(BaseModel):
     revision_id: int = Field(ge=1)
     page_id: str
     box: list[StrictInt] = Field(min_length=4, max_length=4)
     ranges: list[BarRange] = Field(min_length=1, max_length=1024)
+    mark_labels: list[ReviewedMark] | None = Field(default=None, max_length=1024)
     verified: StrictBool = False
     consent: StrictBool = False
     version: int | None = Field(default=None, ge=1)
@@ -53,6 +61,7 @@ def _public(row):
     return {"id": row["id"], "page_id": row["page_id"], "box": json.loads(row["box"]),
             "ranges": json.loads(row["ranges"]), "revision_id": row["revision"],
             "version": row["version"], "verified": bool(row["verified"]),
+            "mark_labels": json.loads(row["mark_labels"]),
             "consent": bool(row["consent"]), "stale": bool(row["stale"]),
             "training_eligible": bool(row["eligible"]), "training_reason": row["reason"]}
 
@@ -113,6 +122,8 @@ def initialize_mappings(db):
         box TEXT NOT NULL, ranges TEXT NOT NULL, signature TEXT NOT NULL, revision INTEGER NOT NULL,
         verified INTEGER NOT NULL, consent INTEGER NOT NULL, eligible INTEGER NOT NULL, reason TEXT,
         stale INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, legacy_key TEXT)""")
+    if "mark_labels" not in {row[1] for row in db.execute("PRAGMA table_info(region_mappings)")}:
+        db.execute("ALTER TABLE region_mappings ADD COLUMN mark_labels TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS mappings_by_score ON region_mappings(score_id)")
     db.execute("CREATE TABLE IF NOT EXISTS scorelab_migrations (name TEXT PRIMARY KEY)")
     if db.execute("SELECT 1 FROM scorelab_migrations WHERE name='region_mappings'").fetchone():
@@ -207,6 +218,10 @@ def _persist(root, sid, body, mid=None):
             raise ValueError("Draw a crop inside the source page.")
         ranges = [item.model_dump(exclude_none=True) for item in body.ranges]
         desc = _describe(json.loads(score["document"]), ranges, body.box)
+        from .mark_reviews import normalize_mark
+        labels = [normalize_mark(item.model_dump()) for item in body.mark_labels or []]
+        if body.mark_labels is None and old and body.page_id == old["page_id"] and body.box == json.loads(old["box"]):
+            labels = json.loads(old["mark_labels"])
         # Repeated POSTs for an identical saved mapping are idempotent; overlapping boxes and
         # shared bar intervals are independent even when just one pixel or one note differs.
         duplicate = db.execute("""SELECT * FROM region_mappings WHERE score_id=? AND page_id=?
@@ -214,13 +229,14 @@ def _persist(root, sid, body, mid=None):
             json.dumps(desc["ranges"]), mid or "")).fetchone()
         if duplicate:
             if (not mid and not duplicate["stale"] and duplicate["verified"] == body.verified
-                    and duplicate["consent"] == body.consent):
+                    and duplicate["consent"] == body.consent and json.loads(duplicate["mark_labels"]) == labels):
                 return {"mapping": _public(duplicate), "detail": store.detail(db, sid)}
             raise HTTPException(409, "This exact crop and set of intervals already has a mapping.")
         if old:
             _detach_legacy(db, old)
         mid = _write(db, sid, body.page_id, body.box, body.revision_id, desc,
                      body.verified, body.consent, mid=mid)
+        db.execute("UPDATE region_mappings SET mark_labels=? WHERE id=?", (json.dumps(labels), mid))
         if body.verified and body.consent and desc["training_eligible"]:
             with Image.open(BytesIO(page["png"])) as image:
                 feedback.record_mapping(root, connection=db, image=image, page_id=body.page_id,

@@ -1,0 +1,34 @@
+/* Keep the structural controls together above note entry, including on narrow screens. */
+.ensemble-controls {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px 14px;
+  padding:0 clamp(12px,2.1vw,36px) 12px;
+}
+.ensemble-controls label {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  color:var(--muted);
+  font-size:12px;
+}
+.ensemble-controls select {
+  max-width:min(100%,52vw);
+  border:1px solid var(--line);
+  border-radius:4px;
+  background:var(--paper);
+  padding:4px;
+  color:var(--ink);
+  font:inherit;
+}
+.link-options:not([hidden]) {
+  padding:12px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--paper);
+}
+#link-anchor,#link-preview {flex-basis:100%}
+#link-preview {margin:0;color:var(--muted);font-size:12px}
+#link-anchor {font-size:13px}
+.paper-artist {text-align:center;margin:0 0 12px;color:var(--muted);font-size:14px}

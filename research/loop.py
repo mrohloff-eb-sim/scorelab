@@ -10,7 +10,6 @@ families automatically. No model is deployed by this command.
 """
 
 import argparse
-import hashlib
 import json
 import sqlite3
 import subprocess
@@ -24,48 +23,14 @@ from PIL import Image
 
 from app.mapping_ranges import crop_training_reason
 from research.feedback import fingerprint, reviewed_rows
+from research.partitions import Families, digest as _digest, family_aliases, real_split, work_partitions
 from scanner.dataset import read_manifest
-
-
-def _digest(obj) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
-
-
-def real_split(group: str) -> str:
-    """Assign entire works to permanent partitions, independent of order or sample count."""
-    bucket = int(_digest(group)[:8], 16) % 100
-    if bucket < 10:
-        return "test"
-    return "val" if bucket < 25 else "train"
-
-
-class Families:
-    """Join work groups sharing a page or identical decoded crop."""
-
-    def __init__(self):
-        self.parents = {}
-        self.seen = {}
-
-    def root(self, group):
-        self.parents.setdefault(group, group)
-        while group != self.parents[group]:
-            self.parents[group] = self.parents[self.parents[group]]
-            group = self.parents[group]
-        return group
-
-    def link(self, group, signature):
-        left = self.root(group)
-        right = self.root(self.seen.setdefault(signature, group))
-        self.parents[max(left, right)] = min(left, right)
 
 
 def assemble(data_dir: Path, synthetic: Path, reviews: list[dict], *, review_counts=None):
     """Return one row per non-conflicting crop, keeping held-out families out of fitting."""
     groups = Families()
-    families_file = data_dir / "feedback" / "families.json"
-    aliases = json.loads(families_file.read_text()) if families_file.exists() else {}
-    if not isinstance(aliases, dict) or not all(isinstance(v, str) and v for v in aliases.values()):
-        raise ValueError(f"{families_file} must map score IDs to nonempty family names")
+    aliases = family_aliases(data_dir)
     examples = []
     for example in read_manifest(synthetic):
         with Image.open(example.image) as image:
@@ -115,15 +80,10 @@ def assemble(data_dir: Path, synthetic: Path, reviews: list[dict], *, review_cou
                              split=real_split(group), source="verified", crop_sha256=crop_hash,
                              reviewed=True, reader_hash=reader_hash, usable=usable, origin=origin))
 
-    strictest = {}
+    strictest = work_partitions(groups, ((row["group"], row["split"]) for row in examples))
     by_crop = defaultdict(list)
-    priority = {"train": 0, "val": 1, "test": 2}
     for row in examples:
-        root = groups.root(row["group"])
-        row["group"] = root
-        # A discovered duplicate can quarantine its related work, never pull a test crop into training.
-        if priority[row["split"]] > priority.get(strictest.get(root), -1):
-            strictest[root] = row["split"]
+        row["group"] = groups.root(row["group"])
         by_crop[row.pop("reader_hash")].append(row)
 
     rows, real_versions = [], set()

@@ -1,4 +1,10 @@
-export const bottomStep = clef => clef==='bass' ? 18 : 30;
+import {voiceGroups} from './voices.js';
+import {staffForVoice} from './staff-groups.js';
+
+// Pitch positions count diatonic steps from C0. Middle C is step 28 on every staff.
+const bottomSteps={treble:30,bass:18,alto:24,tenor:22};
+export const SUPPORTED_CLEFS=Object.freeze(Object.keys(bottomSteps));
+export const bottomStep=clef=>bottomSteps[clef] ?? bottomSteps.treble;
 
 export function barClefs(score) {
   const current=new Map(), result=new Map();
@@ -11,32 +17,25 @@ export function barClefs(score) {
 }
 
 export function setStaffClef(score,barId,clef) {
-  if (!['treble','bass'].includes(clef)) throw Error('Choose a treble or bass clef.');
+  if (!SUPPORTED_CLEFS.includes(clef)) throw Error('Choose a treble, bass, alto or tenor clef.');
   const bar=score.measures.find(bar=>bar.id===barId);
-  const primary=score.measures.find(item=>item.id===(bar.startWith || bar.id));
-  const targets=score.sharedStaff ? score.measures.filter(item=>item===primary || item.startWith===primary.id) : [bar];
-  const before=barClefs(score);
-  for (const target of targets) {
-    if (target===score.measures[0]) {
-      if (clef==='bass') score.clef='bass';else delete score.clef;
-      delete target.clef;
-    } else target.clef=clef;
+  const primaryId=bar.startWith || bar.id, staff=staffForVoice(score,bar.voice || 1);
+  const desired=barClefs(score), previousClef=desired.get(barId);
+  let changing=false;
+  // Follow the physical staff to its next written change, including voices entering late.
+  for (const group of voiceGroups(score)) {
+    const members=group.bars.filter(item=>staffForVoice(score,item.voice || 1)===staff);
+    if (group.primary.id===primaryId) changing=true;
+    else if (changing && members.some(item=>desired.get(item.id)!==previousClef)) break;
+    if (changing) for (const item of members) desired.set(item.id,clef);
   }
-  if (!score.sharedStaff && bar===score.measures[0]) {
-    const retained=new Set();
-    for (const other of score.measures) {
-      const voice=other.voice || 1;
-      if (voice===1 || retained.has(voice)) continue;
-      retained.add(voice);
-      other.clef=before.get(other.id);
-    }
-  }
+  // Serialize only changes. Preserve independent staves when the opening clef changes.
+  const opening=desired.get(score.measures[0].id);
+  if (opening==='treble') delete score.clef;else score.clef=opening;
   const current=new Map();
   for (const item of score.measures) {
-    const voice=item.voice || 1;
-    const previous=current.get(voice) || score.clef || 'treble';
-    const chosen=item.clef || previous;
-    if (chosen===previous) delete item.clef;
+    const voice=item.voice || 1, chosen=desired.get(item.id);
+    if (chosen===(current.get(voice) ?? opening)) delete item.clef;else item.clef=chosen;
     current.set(voice,chosen);
   }
 }

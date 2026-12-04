@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {StaffEditor} from '../web/notation.js';
 import {changeStaffLines,systemsFromLayout,layoutSelection} from '../web/layout-edits.js';
 import {buildPerformance} from '../web/music-edits.js';
+import {barClefs,setStaffClef} from '../web/clefs.js';
 
 // Exercise the real engraving and pagination entry point with a minimal SVG DOM.
 class Node {
@@ -112,4 +113,114 @@ test('moving down at a selected middle bar shifts its suffix and supports undo s
   assert.equal(score.measures[2].joinPrevious,true);
   editor.render(original);
   assert.deepEqual(ids(editor),[['a','b','c']]);
+});
+
+// Each pair of lower bars belongs to one printed staff while retaining independent voice IDs.
+const fourVoiceScore=()=>({
+  ...piece(bar('one'),bar('two',{voice:2,startWith:'one'}),
+    bar('three',{voice:3,startWith:'one',clef:'bass',tokens:['D3:q','C3:q','R:h'],
+      chords:[{at:0,symbol:'Dm'}],lyrics:[{index:0,text:'Here'},{index:1,text:'comes a longer line of lyrics under the notes'}]}),
+    bar('four',{voice:4,startWith:'one',clef:'bass',tokens:['D3:q','C3:q','R:h'],
+      chords:[{at:0,symbol:'G7'}],lyrics:[{index:0,text:'Home'}]})),
+  staffGroups:[[1],[2],[3,4]],voiceNames:{1:'Solo',2:'Violin',3:'Tenor',4:'Bass'}
+});
+
+test('four independent voices engrave on three staves with accessible names and a common start',t=>{
+  const {editor,svg}=editorFor(t), score=fourVoiceScore();
+  editor.render(score,{measureId:'three',index:0});
+  const [one,two,three,four]=editor.layout;
+  assert(one.baseline<two.baseline && two.baseline<three.baseline);
+  assert.equal(three.baseline,four.baseline);
+  assert.equal(nodes(svg,'data-clef','bass').length,1);
+  assert.equal(nodes(svg,'data-staff-voices','3 4').length,5);
+  assert.equal(nodes(svg,'data-voice-label').length,4);
+  assert.match(nodes(svg,'data-voice-label','3')[0].attrs['aria-label'],/Tenor/);
+  const start=nodes(svg,'data-shared-start','one')[0];
+  assert.equal(Number(start.attrs.y1),one.baseline-40);
+  assert.equal(Number(start.attrs.y2),four.baseline);
+  assert.equal(three.stemUp,true);assert.equal(four.stemUp,false);
+  assert(three.entries[2].y<four.entries[2].y);
+  for (const fragment of [two,three,four]) assert.equal(fragment.anchors[0].x,one.anchors[0].x);
+});
+
+test('unison noteheads, chord symbols and underlay keep independent shared-staff owners',t=>{
+  const {editor,svg}=editorFor(t), score=fourVoiceScore();
+  editor.render(score,{measureId:'four',index:-1});
+  const [,,three,four]=editor.layout;
+  assert.notEqual(three.chordY,four.chordY);
+  assert(four.lyricY>three.lyricY+16);
+  assert.equal(nodes(svg,'data-lyric-index').length,3);
+  assert(three.entries[1].lyric.lines.length>1);
+  assert(three.lyricY>three.baseline && four.lyricY<=four.bottom);
+  assert(three.entries[0].x<four.entries[0].x);
+  editor.point=(x,y)=>({x,y});
+  const hit=note=>editor.hitTest(note.x,note.y);
+  assert.equal(hit(three.entries[0]).measureId,'three');
+  assert.equal(hit(four.entries[0]).measureId,'four');
+  editor.setMode('note');
+  assert.equal(hit(three.entries[0]).measureId,'four');
+  assert.equal(editor.hitTest(three.entries[0].x,three.chordY,'three').measureId,'three');
+});
+
+test('clef changes affect only a physical staff and follow it across a wrapped bar',t=>{
+  const {editor,svg}=editorFor(t), score=fourVoiceScore();
+  score.measures[0].systemBreaks=[8];
+  setStaffClef(score,'four','treble');
+  let clefs=barClefs(score);
+  assert.equal(clefs.get('three'),'treble');assert.equal(clefs.get('four'),'treble');
+  setStaffClef(score,'one','bass');clefs=barClefs(score);
+  assert.equal(clefs.get('one'),'bass');assert.equal(clefs.get('two'),'treble');
+  assert.equal(clefs.get('three'),'treble');assert.equal(clefs.get('four'),'treble');
+  editor.render(score);
+  assert.equal(editor.layout.filter(m=>m.id==='four').length,2);
+  assert.equal(nodes(svg,'data-staff-voices','3 4').length,10);
+  assert.equal(nodes(svg,'data-shared-start').length,1);
+  assert.equal(nodes(svg,'data-lyric-index').length,3);
+});
+
+test('a shared staff prints cross-voice accidental cancellations and uses the same accidentals for entry',t=>{
+  const {editor}=editorFor(t),score=fourVoiceScore();
+  score.measures[2].tokens=['F#3:q','G3:q','R:h'];
+  score.measures[3].tokens=['R:q','F3:q','F3:h'];
+  editor.render(score);
+  const lower=editor.byId.get('four'),natural=lower.entries[1],repeated=lower.entries[2];
+  assert.equal(natural.showAccidental,true);assert.equal(repeated.showAccidental,false);
+  assert.equal(editor.pitchAt(natural.y,lower,1),'F#3');
+  assert.equal(editor.pitchAt(repeated.y,lower,2),'F3');
+});
+
+test('alto and tenor C clefs display and hit middle C on lines three and four',t=>{
+  const {editor,svg}=editorFor(t),score=fourVoiceScore();
+  score.fifths=3;
+  for (const [clef,offset,bottom,signature] of [
+    ['alto',20,'F#3',['F4','C4','G4']],['tenor',30,'D3',['F3','C4','G3']]
+  ]) {
+    setStaffClef(score,'three',clef);
+    for (const bar of score.measures.slice(2)) bar.tokens[0]='C4:q';
+    const activeClefs=barClefs(score);
+    assert.equal(activeClefs.get('three'),clef);assert.equal(activeClefs.get('four'),clef);
+    assert.equal(activeClefs.get('two'),'treble');
+    editor.render(score);
+    const bar=editor.byId.get('three');
+    assert.equal(bar.entries[0].y,bar.baseline-offset);
+    assert.equal(editor.pitchAt(bar.baseline-offset,bar,0),'C#4');
+    assert.equal(editor.pitchAt(bar.baseline,bar,0),bottom);
+    assert.equal(nodes(svg,'data-clef',clef).length,1);
+    const header=nodes(svg,'data-clef',clef)[0].children[0];
+    assert.equal(header.tag,'path');
+    const glyphY=Number(header.attrs.transform.match(/translate\([^ ]+ ([^)]+)\)/)[1]);
+    assert.equal(glyphY-20,bar.baseline-offset);
+    assert.deepEqual(nodes(svg,'data-key-signature-pitch').slice(-3).map(n=>n.attrs['data-key-signature-pitch']),signature);
+  }
+});
+
+test('an opening C clef and subsequent inline C-clef change preserve sounding pitches',t=>{
+  const {editor,svg}=editorFor(t),score=piece(bar('a'),bar('b'));
+  const before=buildPerformance(score);
+  setStaffClef(score,'a','alto');setStaffClef(score,'b','tenor');
+  assert.equal(score.clef,'alto');assert.equal(score.measures[1].clef,'tenor');
+  editor.render(score);
+  assert.equal(nodes(svg,'data-clef','alto').length,1);
+  assert.equal(nodes(svg,'data-clef-change','tenor').length,1);
+  assert.deepEqual(buildPerformance(score),before);
 });

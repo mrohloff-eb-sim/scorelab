@@ -17,3 +17,9 @@
 #staff g[data-source-covered] > rect:last-child { fill:#758d66; fill-opacity:.16; }
 .match-choice { display:grid; gap:4px; margin:7px 0; }
 .match-choice select { width:100%; min-width:0; }
+
+/* Each scan box is reviewed independently, with its score position underneath. */
+.scan-mark-review { margin: 12px 0; }
+.scan-mark-review > div { display:grid; grid-template-columns: minmax(0,1fr) minmax(60px,1fr); gap:5px; padding:8px 0; border-top:1px solid #d5dad7; }
+.scan-mark-review > div > select:last-child { grid-column:1 / -1; }
+.scan-mark-review input:not([type="checkbox"]), .scan-mark-review select { width:100%; min-width:0; }
