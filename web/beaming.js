@@ -1,6 +1,6 @@
 import {tupletAt} from './expression.js';
 
-export const beamCount = duration => ({e:1,s:2,t:3}[duration[0]] || 0);
+export const beamCount = duration => ({e:1,s:2,t:3,u:4,v:5}[duration[0]] || 0);
 
 export function beamGroups(entries, meter, bar) {
   const unit = 16/meter.beat_type;

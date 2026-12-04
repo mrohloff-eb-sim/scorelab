@@ -52,7 +52,7 @@ export function toggleEventDot(score, measureId, index) {
   const bar = measureFor(score, measureId);
   assertIndex(index, bar.tokens.length - 1);
   const [pitch, old] = bar.tokens[index].split(':');
-  if (old === 't') return;
+  if (!tickLengths[old[0] + '.']) return;
   const value = old.endsWith('.') ? old[0] : old + '.';
   const extra = tickLengths[value] - tickLengths[old];
   if (bar.tuplets?.length) throw Error('Remove the tuplet before changing augmentation dots in this bar.');

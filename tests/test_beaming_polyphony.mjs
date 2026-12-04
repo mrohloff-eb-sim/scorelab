@@ -18,6 +18,7 @@ test('simple and compound beats, rests, mixed levels and tuplets',()=>{
   assert(beamSegments(hook).some(s=>s.level===2 && s.hook===1));
   assert.equal(groups(['C4:e','D4:e','E4:e'],{beats:4,beat_type:4},{tuplets:[{start:0,end:2,actual:3,normal:2}]}).length,1);
   assert.equal(beamSegments(groups(Array(4).fill('C4:t'))[0]).length,3);
+  assert.deepEqual(beamSegments(groups(['C4:u','D4:v','E4:v'])[0]).map(b=>b.level),[1,2,3,4,5]);
 });
 test('simultaneous pitches preserve event timing and move with their note',()=>{
   const bar={id:'a',tokens:['C4:q','R:q']};

@@ -133,14 +133,14 @@ const GLYPHS = {
   open: "M159 -1Q111 -1 80.5 21.5Q50 44 50 90Q50 141 78.5 181.5Q107 222 153 245.5Q199 269 251 269Q295 269 321 245.5Q347 222 347 179Q347 130 321 89Q295 48 252.5 23.5Q210 -1 159 -1ZM77 66Q77 56 84.5 48Q92 40 105 40Q140 40 192 69Q227 89 255.5 113.5Q284 138 301 162.5Q318 187 318 204Q318 215 312.5 222.5Q307 230 293 230Q274 230 247 218Q220 206 190.5 187Q161 168 135 145.5Q109 123 93 102Q77 81 77 66Z",
 };
 
-import { durationTicks, eventPattern } from './durations.js';
+import { durationTicks, eventPattern, shortestTick } from './durations.js';
 import { voiceGroups } from "./voices.js";
 import {physicalStaves, voiceLabel} from "./staff-groups.js";
 
 import {packSystems} from "./layout-edits.js";
 import {barClefs, bottomStep} from "./clefs.js";
 import {notePitches} from "./polyphony.js";
-import {beamGroups, beamSegments} from "./beaming.js";
+import {beamCount, beamGroups, beamSegments} from "./beaming.js";
 import {expressionBoundaries} from "./expression.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -149,7 +149,7 @@ const ACCENT = "var(--notation-accent, #127969)";
 const LETTERS = "CDEFGAB";
 const SHARPS = ["F5", "C5", "G5", "D5", "A4", "E5", "B4"];
 const FLATS = ["B4", "E5", "A4", "D5", "G4", "C5", "F4"];
-const durationNames = {w:"whole", h:"half", q:"quarter", e:"eighth", s:"sixteenth", t:"thirty-second"};
+const durationNames = {w:"whole", h:"half", q:"quarter", e:"eighth", s:"sixteenth", t:"thirty-second", u:"sixty-fourth", v:"hundred twenty-eighth"};
 const GLYPH_FOR_ACCIDENTAL = { "#": "sharp", "##": "doubleSharp", b: "flat", bb: "doubleFlat", "": "natural" };
 const REST_GLYPHS = { q: "quarterRest", e: "eighthRest", s: "sixteenthRest" };
 
@@ -258,9 +258,13 @@ function groupColumns(group, score, ordinal, clefs, clefStates, clefChanges, sta
       while (cursor.chord < bar.chords.length && bar.chords[cursor.chord].at < end) cursor.chord++;
       const entries = bar.entries.slice(firstIndex, cursor.note);
       let upper = -54, lower = 15;
-      for (const { y } of entries.flatMap(entry=>entry.heads.length ? entry.heads : [entry])) {
-        upper = Math.min(upper, y - (y > -20 ? 35 : 8));
-        lower = Math.max(lower, y + (y <= -20 ? 35 : 8));
+      for (const entry of entries) {
+        const rise = 6 * extraFlags(entry.duration);
+        for (const {y} of entry.heads.length ? entry.heads : [entry]) {
+          upper = Math.min(upper, y - (y > -20 ? 35 : 8) - rise);
+          lower = Math.max(lower, y + (y <= -20 ? 35 : 8) + rise);
+        }
+        if (!entry.heads.length && rise) upper = Math.min(upper, entry.y - 23 - 10 * extraFlags(entry.duration));
       }
       return { id: bar.id, voice: bar.voice, clef:bar.clef, allEntries: bar.entries, accidentals:bar.accidentals, firstIndex, entries,
         chords: bar.chords.slice(firstChord, cursor.chord), expression:bar.expression, upper, lower };
@@ -438,13 +442,19 @@ function drawDot(parent, x, y, baseline, color) {
   shape(parent, "circle", {cx:x + 12, cy:dotY, r:2.1, fill:color, "class":"augmentation-dot"});
 }
 
+// Extra flags need longer stems and taller rests than the original three-flag values.
+const extraFlags = duration => Math.max(0, beamCount(duration) - 3);
+const stemLength = duration => 32 + 6 * extraFlags(duration);
+
 function drawRest(parent, x, baseline, duration, color) {
   const base = duration[0];
   if (base === "w" || base === "h") {
     shape(parent, "rect", {x:x-7, y:baseline-(base === "w" ? 30 : 24), width:14, height:4, fill:color});
   } else {
-    glyph(parent, REST_GLYPHS[base === "t" ? "s" : base], x-7.5, baseline-1, 0.038, color);
-    if (base === "t") glyph(parent, "eighthRest", x-2.3, baseline-15, 0.038, color);
+    const flags = beamCount(duration);
+    glyph(parent, REST_GLYPHS[flags >= 3 ? "s" : base], x-7.5, baseline-1, 0.038, color);
+    // Continue the diagonal from the two hooks of the sixteenth-rest outline.
+    for (let i=0; i<flags-2; i++) glyph(parent, "eighthRest", x-2.3+i*3.8, baseline-15-i*10, 0.038, color);
   }
   if (duration.endsWith(".")) drawDot(parent, x, baseline-25, baseline, color);
 }
@@ -475,7 +485,8 @@ function prepareBeams(measure) {
     const rise=Math.max(-8,Math.min(8,(last.y-first.y)*0.25));
     const slope=rise/(last.x-first.x);
     const offsets=entries.flatMap(entry=>entry.heads.map(head=>head.y-slope*(entry.x-first.x)));
-    const startY=up ? Math.min(...offsets)-32 : Math.max(...offsets)+32;
+    const length=Math.max(...entries.map(entry=>stemLength(entry.duration)));
+    const startY=up ? Math.min(...offsets)-length : Math.max(...offsets)+length;
     for (const entry of entries) entry.beam={up,stemX:entry.x+(up ? 5.55 : -5.55),stemEnd:startY+slope*(entry.x-first.x)};
     return {entries,up,slope};
   });
@@ -526,9 +537,10 @@ function drawNote(parent, entry, measure, selected, editingMode) {
     if (duration !== "w") {
       const ys = heads.map(head=>head.y);
       const stemX = entry.beam?.stemX ?? x+(up ? 5.55 : -5.55);
-      const stemEnd = entry.beam?.stemEnd ?? (up ? Math.min(...ys)-32 : Math.max(...ys)+32);
+      const length = stemLength(duration);
+      const stemEnd = entry.beam?.stemEnd ?? (up ? Math.min(...ys)-length : Math.max(...ys)+length);
       line(group, stemX, (up ? Math.max(...ys)-1 : Math.min(...ys)+1), stemX, stemEnd, color, 1.4);
-      const flags = {e:1, s:2, t:3}[duration];
+      const flags = beamCount(duration);
       if (flags && !entry.beam) drawFlag(group, stemX, stemEnd, up, flags, color);
     }
   }
@@ -609,7 +621,8 @@ function interpolate(anchors, value, input, output) {
 }
 
 function timeAt(measure, x) {
-  return Math.max(measure.start, Math.min(measure.end - 0.5, Math.round(2 * interpolate(measure.anchors, x, "x", "at")) / 2));
+  const at = interpolate(measure.anchors, x, "x", "at");
+  return Math.max(measure.start, Math.min(measure.end - shortestTick, Math.round(at / shortestTick) * shortestTick));
 }
 
 function insertionX(measure, index) {
@@ -940,11 +953,12 @@ export class StaffEditor {
             const up=stemsUp(staffVoices.indexOf(bar.voice),staffVoices.length);
             for (const entry of bar.entries) {
               if (entry.heads.length) for (const head of entry.heads) {
-                if (up) high=Math.min(high,head.y-34);
-                else low=Math.max(low,head.y+34);
+                const length=stemLength(entry.duration)+2;
+                if (up) high=Math.min(high,head.y-length);
+                else low=Math.max(low,head.y+length);
               } else {
                 const y=entry.y+(entry.restOffset || 0);
-                high=Math.min(high,y-23);low=Math.max(low,y+18);
+                high=Math.min(high,y-23-10*extraFlags(entry.duration));low=Math.max(low,y+18);
               }
             }
           }

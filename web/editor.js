@@ -8,7 +8,7 @@ import {changeStaffLines, layoutSelection} from './layout-edits.js';
 import {barClefs, setStaffClef} from './clefs.js';
 import {notePitches, setNotePitches} from './polyphony.js';
 import {eventTicks, tupletAt, validateExpression} from './expression.js';
-import { durationTicks as lengths, paddingRests } from './durations.js';
+import { durationTicks as lengths, paddingRests, shortestTick } from './durations.js';
 import { StaffEditor } from './notation.js';
 import { eventShortcutKey, readShortcuts, STORAGE_KEY, writeShortcuts } from './shortcut-keys.js';
 import { openShortcutSettings } from './shortcut-dialog.js';
@@ -498,7 +498,9 @@ function modal(title,body,ok='Apply',cancel='Cancel',{prepare,validate,requireCh
 function tickLabel(at,beatType) {
   const ticksPerBeat=16/beatType, beat=Math.floor(at/ticksPerBeat)+1, remainder=at%ticksPerBeat;
   if(!remainder)return 'Beat '+beat;
-  const divisor=[16,8,4,2,1,0.5].find(n=>remainder%n===0 && ticksPerBeat%n===0);
+  // Reduce the fraction of a beat using the same dyadic grid as the duration controls.
+  let divisor=ticksPerBeat;
+  while(remainder%divisor)divisor/=2;
   return 'Beat '+beat+' + '+(remainder/divisor)+'/'+(ticksPerBeat/divisor);
 }
 async function editChord(measureId,at) {
@@ -507,9 +509,9 @@ async function editChord(measureId,at) {
   if(!bar)return;
   const {capacity,meter}=groupForBar(score,measureId);
   // Chord symbols refer to a beat in the measure even after notes move through that beat.
-  at=Math.max(0,Math.min(capacity-0.5,Math.round(2*at)/2));
+  at=Math.max(0,Math.min(capacity-shortestTick,Math.round(at/shortestTick)*shortestTick));
   const existing=bar.chords?.find(item=>item.at===at);
-  const options=Array.from({length:capacity*2},(_,i)=>i/2).map(tick=>'<option value="'+tick+'">'+tickLabel(tick,meter.beat_type)+'</option>').join('');
+  const options=Array.from({length:capacity/shortestTick},(_,i)=>i*shortestTick).map(tick=>'<option value="'+tick+'">'+tickLabel(tick,meter.beat_type)+'</option>').join('');
   const body='<label for="chord-symbol">Chord symbol</label><input id="chord-symbol" name="symbol" maxlength="40" placeholder="Am, F♯m7, G7/B" autocomplete="off" autofocus><p>H is accepted as B natural. Use B♭ for B flat.</p><label for="chord-tick">Position in '+sourceBarIndex(score).get(bar.id).label+'</label><select class="chord-timing" name="tick" id="chord-tick">'+options+'</select><p class="danger-text" id="chord-error" role="alert"></p>';
   const values=await modal(existing?'Edit chord symbol':'Add chord symbol',body,'Save chord','Cancel',{
     prepare(_content,actions) {
@@ -1254,7 +1256,7 @@ function showDuration(value) {
   const menu=$('duration');
   menu.value=value[0];
   $('dotted').setAttribute('aria-pressed',String(value.endsWith('.')));
-  $('dotted').disabled=value==='t';
+  $('dotted').disabled=!lengths[menu.value+'.'];
 }
 function setWrittenDuration(value) {
   const bar=currentBar(), [pitch, old]=bar.tokens[selected.index].split(':');
@@ -1264,7 +1266,7 @@ function changeDuration(base) {
   const placing=mode==='note' || mode==='rest';
   const written=currentBar().tokens[selected.index]?.split(':')[1];
   const old=(!placing && written) || nextDuration;
-  const value=old.endsWith('.') && base!=='t' ? base+'.' : base;
+  const value=old.endsWith('.') && lengths[base+'.'] ? base+'.' : base;
   if(!placing && written && !setWrittenDuration(value))return;
   nextDuration=value;
   showDuration(value);staff.setEntryDuration(value);
@@ -1273,7 +1275,7 @@ function toggleDotted(onStaff=false) {
   const written=currentBar().tokens[selected.index]?.split(':')[1];
   const useSelection=written && (onStaff || (mode!=='note' && mode!=='rest'));
   const value=useSelection ? written : nextDuration;
-  if(value==='t')return;
+  if(!lengths[value[0]+'.'])return;
   const changed=value.endsWith('.') ? value[0] : value+'.';
   if(useSelection) {
     edit(score=>toggleEventDot(score,selected.measureId,selected.index));
@@ -1285,7 +1287,7 @@ function toggleDotted(onStaff=false) {
 $('dotted').onclick=()=>toggleDotted();
 $('duration').onchange=()=>changeDuration($('duration').value);
 function stepDuration(longer) {
-  // The dropdown orders the values from whole to thirty-second. Stop at either end.
+  // The dropdown orders the values from whole to hundred twenty-eighth. Stop at either end.
   const menu=$('duration'), option=menu.options[menu.selectedIndex+(longer?-1:1)];
   if(option && !option.hidden)changeDuration(option.value);
 }

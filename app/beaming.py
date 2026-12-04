@@ -3,7 +3,7 @@ from .expression import event_boundaries, tuplet_at
 
 
 def beam_marks(bar, meter):
-    counts = {'e': 1, 's': 2, 't': 3}
+    counts = {'e': 1, 's': 2, 't': 3, 'u': 4, 'v': 5}
     unit = 16 / meter['beat_type']
     beats = meter['beats']
     units = [1] * beats

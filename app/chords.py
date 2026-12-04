@@ -4,7 +4,7 @@ from fractions import Fraction
 import re
 from xml.etree import ElementTree as ET
 
-from .voices import on_tick_grid, tick_number
+from .voices import SUBDIVISIONS, on_tick_grid, tick_number
 
 
 # The keys are ScoreLab's displayed suffixes; values are MusicXML kind values.
@@ -112,7 +112,7 @@ def normalize_chords(value: list, capacity: int) -> list:
             raise ValueError("Each chord needs an at position and a symbol.")
         at = chord["at"]
         if not on_tick_grid(at) or not 0 <= at < capacity:
-            raise ValueError("Chord positions must be on whole or half sixteenth-note ticks inside the measure.")
+            raise ValueError("Chord positions must be on the 128th-note grid (one eighth of a sixteenth-note tick) inside the measure.")
         if at in by_tick:
             raise ValueError(f"More than one chord was placed at tick {at}.")
         by_tick[at] = {"at": tick_number(at), "symbol": normalize_symbol(chord["symbol"])}
@@ -227,6 +227,6 @@ def read_harmony(node, cursor: int | float, divisions: int | None) -> dict:
             if divisions is None or divisions <= 0:
                 raise ValueError("MusicXML divisions must be specified before a nonzero chord offset.")
             position += offset * 4 / divisions
-    if position.denominator not in (1, 2) or position < 0:
-        raise ValueError("The MusicXML chord offset must land on a whole or half sixteenth-note tick in this measure.")
+    if SUBDIVISIONS % position.denominator or position < 0:
+        raise ValueError("The MusicXML chord offset must land on the 128th-note grid (one eighth of a sixteenth-note tick).")
     return {"at": tick_number(position), "symbol": _symbol(root, suffix, bass)}

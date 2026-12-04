@@ -31,10 +31,10 @@ LETTERS = "CDEFGAB"
 NATURAL = (0, 2, 4, 5, 7, 9, 11)
 ALTER = {"bb": -2, "b": -1, "": 0, "#": 1, "##": 2}
 SPELLING = {value: key for key, value in ALTER.items()}
-TYPE = {"w": "whole", "h": "half", "q": "quarter", "e": "eighth", "s": "16th", "t": "32nd"}
+TYPE = {"w": "whole", "h": "half", "q": "quarter", "e": "eighth", "s": "16th", "t": "32nd", "u": "64th", "v": "128th"}
 BY_LENGTH = {length: symbol for symbol, length in DURATIONS.items()}
 ACCIDENTALS = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}
-TOKEN = re.compile(r"(?:([A-G])(bb|##|b|#)?([0-9])|R):([whqes]\.?|t)")
+TOKEN = re.compile(r"(?:([A-G])(bb|##|b|#)?([0-9])|R):([whqes]\.?|[tuv])")
 ID_PREFIX = "scorelab-m-"
 MAX_XML_BYTES = 8 * 1024 * 1024
 
@@ -405,12 +405,13 @@ def export_xml(score) -> str:
     """Write physical staves in the score's order, with one shared musical measure clock."""
     score = validate_score(score)
     groups = measure_groups(score["measures"])
-    # Use integer XML durations for half ticks and retain four divisions for ordinary scores.
-    half_ticks = any(any(token.endswith((":s.", ":t")) for token in bar["tokens"])
-                     or any(at % 1 for at in bar.get("systemBreaks", []))
-                     or any(chord["at"] % 1 for chord in bar.get("chords", []))
-                     for bar in score["measures"])
-    units_per_tick = lcm(2 if half_ticks else 1, *(event_duration(bar, i).denominator for bar in score["measures"] for i in range(len(bar["tokens"]))))
+    # Choose the smallest units that preserve event durations and independent chord offsets.
+    # A continuation during written music is on an event boundary; future cuts use metadata.
+    units_per_tick = lcm(
+        *(event_duration(bar, i).denominator for bar in score["measures"] for i in range(len(bar["tokens"]))),
+        *(Fraction(chord["at"]).denominator for bar in score["measures"] for chord in bar.get("chords", [])),
+        *(Fraction(at).denominator for bar in score["measures"] for at in bar.get("systemBreaks", []) if on_tick_grid(at)),
+    )
     # A configured singer can have no bars yet. Print their staff and represent its
     # missing bars as gaps, so importing the file preserves the original bar graph.
     voices = sorted({voice for group in groups for voice in group}
@@ -731,7 +732,7 @@ def _read_part(part, voice):
                         raise ValueError("Only one musical voice is supported in each part.")
                     ticks = _duration_ticks(item, state["divisions"])
                     if ticks <= 0:
-                        raise ValueError("A forward needs a positive duration in whole or half sixteenth-note ticks.")
+                        raise ValueError("A forward needs a positive duration.")
                     padded = True
                     cursor += tick_number(ticks)
                 elif item.tag == "note":

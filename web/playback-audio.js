@@ -13,7 +13,9 @@ function tone(context, destination, midi, when, seconds, peak, accompaniment) {
   oscillator.frequency.value = 440 * 2 ** ((midi - 69) / 12);
   oscillator.type = accompaniment ? 'sine' : 'triangle';
   envelope.gain.setValueAtTime(0.0001, when);
-  envelope.gain.exponentialRampToValueAtTime(peak, when + (accompaniment ? .025 : .012));
+  // At fast tempos even the attack must fit inside the shortest written notes.
+  const attack = Math.min(accompaniment ? .025 : .012, seconds / 2);
+  envelope.gain.exponentialRampToValueAtTime(peak, when + attack);
   if (accompaniment) {
     // Keep the chord audible until its written change; a short release avoids clicks.
     envelope.gain.setValueAtTime(peak, when + seconds - Math.min(.055, seconds / 4));

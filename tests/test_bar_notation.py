@@ -42,6 +42,41 @@ class BarNotationTests(unittest.TestCase):
         self.assertEqual(import_xml(ET.tostring(root)), score)
         self.assertEqual(transpose(transpose(score, 1, 2), -1, -2), score)
 
+    def test_short_notes_rests_and_shared_cut_round_trip_without_rounding(self):
+        score = validate_score({
+            "title": "Fast passage", "fifths": 0, "beats": 4, "beat_type": 4,
+            "staffGroups": [[1, 2]],
+            "measures": [
+                {"id": "a", "tokens": ["C4:u", "D4:v", "E4:v", "R:v", "F4:v"],
+                 "systemBreaks": [.625], "chords": [{"at": .375, "symbol": "Am"}]},
+                {"id": "lower", "tokens": ["G3:v", "R:u"], "startWith": "a", "voice": 2},
+            ],
+        })
+        root = ET.fromstring(export_xml(score))
+        self.assertEqual(root.findtext(".//divisions"), "32")
+        self.assertEqual(root.findtext(".//harmony/offset"), "3")
+        lead = [n for n in root.findall(".//note") if n.findtext("voice") == "1"]
+        self.assertEqual([n.findtext("type") for n in lead], ["64th"] + ["128th"] * 4)
+        self.assertEqual([n.findtext("duration") for n in lead], ["2", "1", "1", "1", "1"])
+        self.assertEqual(lead[1].findtext("beam[@number='5']"), "begin")
+        self.assertEqual(lead[2].findtext("beam[@number='5']"), "end")
+        self.assertEqual(import_xml(ET.tostring(root)), score)
+        self.assertEqual(transpose(transpose(score, 1, 2), -1, -2), score)
+
+        # The untrained values can be reviewed and exported with their exact intervals.
+        snippet = describe_ranges(score, [{"measure_id": "a", "start": .25, "end": .625}])
+        self.assertEqual(snippet["tokens"], ["D4:v", "E4:v", "R:v"])
+        self.assertFalse(snippet["training_eligible"])
+
+    def test_chord_alone_sets_musicxml_precision_at_a_128th_offset(self):
+        score = validate_score({
+            "title": "Offbeat chord", "fifths": 0, "beats": 4, "beat_type": 4,
+            "measures": [{"id": "a", "tokens": ["C4:q"], "chords": [{"at": .125, "symbol": "C"}]}],
+        })
+        exported = export_xml(score)
+        self.assertEqual(ET.fromstring(exported).findtext(".//harmony/offset"), "1")
+        self.assertEqual(import_xml(exported.encode()), score)
+
     def test_local_meter_carried_across_voices_and_ranges(self):
         score = fixture()
         meters = bar_meters(score)

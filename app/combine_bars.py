@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from . import mappings, notation, store
 from .clefs import bar_clefs
 from .expression import event_boundaries
-from .voices import DURATIONS, bar_meters, measure_groups, tick_number
+from .voices import PLAIN_DURATIONS, SUBDIVISIONS, bar_meters, measure_groups, tick_number
 from research import feedback
 
 
@@ -22,11 +22,11 @@ class CombineRequest(BaseModel):
 
 def _rest_gap(length):
     # A shorter voice falls silent until the common onset of the second fragment.
-    if (2 * length).denominator != 1:
+    if (SUBDIVISIONS * length).denominator != 1:
         raise ValueError("This voice needs tuplet silence. Write the missing rests before combining.")
     rests = []
-    for value in ("w", "h", "q", "e", "s", "t"):
-        count, length = divmod(length, Fraction(DURATIONS[value]))
+    for value, ticks in PLAIN_DURATIONS.items():
+        count, length = divmod(length, Fraction(ticks))
         rests.extend(["R:" + value] * int(count))
     return rests
 

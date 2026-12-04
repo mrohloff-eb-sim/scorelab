@@ -49,7 +49,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="ScoreLab", version="0.10.0", lifespan=lifespan)
+app = FastAPI(title="ScoreLab", version="0.11.0", lifespan=lifespan)
 
 
 @app.middleware("http")

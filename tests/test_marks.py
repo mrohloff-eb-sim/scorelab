@@ -55,7 +55,10 @@ class MarksTests(TestCase):
         root.find(".//duration").text = "1920"
         harmony.find("offset").text = "-960"
         self.assertEqual(import_xml(ET.tostring(root)), score)
+        # Divisions=480 represents one 128th with 15 units. One more unit is off the grid.
         harmony.find("offset").text = "-975"
+        self.assertEqual(import_xml(ET.tostring(root))["measures"][0]["chords"][0]["at"], 7.875)
+        harmony.find("offset").text = "-976"
         with self.assertRaisesRegex(ValueError, "sixteenth-note tick"):
             import_xml(ET.tostring(root))
 

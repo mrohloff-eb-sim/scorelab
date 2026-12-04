@@ -1,13 +1,14 @@
 """Musical time shared by bars with a common start line."""
 
-PLAIN_DURATIONS = {"w": 16, "h": 8, "q": 4, "e": 2, "s": 1}
-# Keep existing sixteenth-note positions. A dotted sixteenth needs half a tick.
-DURATIONS = {**PLAIN_DURATIONS, "w.": 24, "h.": 12, "q.": 6, "e.": 3, "s.": 1.5, "t": 0.5}
+# Keep sixteenth-note ticks for existing scores and mappings. A 128th is one eighth of a tick.
+PLAIN_DURATIONS = {"w": 16, "h": 8, "q": 4, "e": 2, "s": 1, "t": 0.5, "u": 0.25, "v": 0.125}
+DURATIONS = {**PLAIN_DURATIONS, "w.": 24, "h.": 12, "q.": 6, "e.": 3, "s.": 1.5}
+SUBDIVISIONS = 8
 
 
 def on_tick_grid(value):
-    """JSON score positions are whole or half sixteenth-note ticks."""
-    return type(value) is int or (type(value) is float and (2 * value).is_integer())
+    """Return whether this JSON number falls on the straight 128th-note grid."""
+    return type(value) is int or (type(value) is float and (SUBDIVISIONS * value).is_integer())
 
 
 def tick_number(value):
